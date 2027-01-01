@@ -1,0 +1,117 @@
+name: release-harmony
+
+# 打版本 tag（v*）或手动触发时，在 GitHub 官方 ubuntu-latest runner 上通过
+# HarmonyOS API 26 CI 容器构建鸿蒙客户端未签名安装包（.hap），并附加到对应 Release。
+#
+# 说明：
+# - 鸿蒙客户端为未签名包（unsigned.hap），下载后需使用华为开发者账号签名安装；
+# - 与 release-standalone / docker-publish 并行运行，互不阻塞，且不会覆盖已有 Release 说明。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '手动触发时：把 HAP 附加到哪个已存在的 Release tag（如 v2.24.7）；留空则只产出 Actions artifact'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-hap:
+    name: Build HarmonyOS HAP (API 26)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/dalongzhuazi/harmonyos-ci:api26r
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 读取版本号
+        id: meta
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "LibreTV version: ${VER}"
+
+      - name: 检查鸿蒙构建工具链
+        run: |
+          node -v
+          ohpm -v
+          hvigorw --version
+
+      - name: 安装依赖并构建未签名 HAP
+        working-directory: harmony
+        run: |
+          ohpm install --all
+          hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=release --no-daemon
+
+      - name: 整理发布产物与校验和
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist-harmony
+          HAP_SRC="$(find harmony/entry/build/default/outputs/default -maxdepth 1 -name '*unsigned.hap' | head -n 1)"
+          if [ -z "$HAP_SRC" ] || [ ! -f "$HAP_SRC" ]; then
+            echo '::error::未找到构建产出的 unsigned.hap 文件'
+            ls -la harmony/entry/build/default/outputs/default || true
+            exit 1
+          fi
+          HAP_NAME="libretv-${VER}-harmony-unsigned.hap"
+          cp "$HAP_SRC" "dist-harmony/${HAP_NAME}"
+          (cd dist-harmony && sha256sum "${HAP_NAME}" > SHA256SUMS-harmony)
+          ls -lh dist-harmony
+          cat dist-harmony/SHA256SUMS-harmony
+
+      - name: 上传 Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: harmony-hap
+          path: dist-harmony/*
+          retention-days: 14
+
+  publish-release:
+    name: Attach HAP to GitHub Release
+    runs-on: ubuntu-latest
+    needs: build-hap
+    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: harmony-hap
+          path: dist-harmony
+
+      - name: 附加到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$TAG_INPUT"
+          fi
+          if [ -z "$TAG" ]; then
+            echo '::error::无法确定目标 Release tag'; exit 1
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "::error::远端没有 tag ${TAG}，请先推送 tag 或检查输入"; exit 1
+          fi
+
+          # 如果 release-standalone 尚未创建该 Release，则先创建一个基础 Release；已存在则只补附件
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release ${TAG} 已存在，追加上传鸿蒙 HAP 附件"
+          else
+            gh release create "$TAG" --title "$TAG" --notes "包含 HarmonyOS NEXT 客户端未签名安装包（\`libretv-*-harmony-unsigned.hap\`），下载后需使用华为开发者账号签名安装。"
+          fi
+          gh release upload "$TAG" dist-harmony/*.hap dist-harmony/SHA256SUMS-harmony --clobber
