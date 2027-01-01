@@ -25,7 +25,8 @@ export type IconName =
   | 'alert'
   | 'gear'
   | 'home'
-  | 'menu';
+  | 'menu'
+  | 'cast';
 
 const PATHS: Record<IconName, ReactNode> = {
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
@@ -144,6 +145,23 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   /** 汉堡菜单（移动端顶栏折叠入口） */
   menu: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />,
+  /** 投屏（DLNA） */
+  cast: (
+    <>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M3 8.25A2.25 2.25 0 0 1 5.25 6h13.5A2.25 2.25 0 0 1 21 8.25v7.5A2.25 2.25 0 0 1 18.75 18H15"
+      />
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M3 12.75a.75.75 0 0 1 .75.75 7.5 7.5 0 0 0 7.5 7.5.75.75 0 0 1 0 1.5A9 9 0 0 1 2.25 13.5.75.75 0 0 1 3 12.75Zm0-3a.75.75 0 0 1 .75.75 10.5 10.5 0 0 0 10.5 10.5.75.75 0 0 1 0 1.5A12 12 0 0 1 2.25 10.5.75.75 0 0 1 3 9.75Z"
+      />
+    </>
+  ),
 };
 
 export function Icon({ name, className = 'w-5 h-5' }: { name: IconName; className?: string }) {

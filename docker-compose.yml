@@ -38,5 +38,10 @@ services:
       # - SEARCH_SOURCE_TIMEOUT_MS=10000
       # 可选：代理请求 UA（豆瓣防盗链等场景）
       # - USER_AGENT=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36
+      # 可选：鸿蒙客户端 DLNA 投屏（投屏流签名地址的对外 origin，反向代理部署建议显式设置）
+      - CAST_PUBLIC_ORIGIN=${CAST_PUBLIC_ORIGIN:-}
+      - CAST_INTERNAL_ORIGIN=${CAST_INTERNAL_ORIGIN:-}
+      - CAST_TOKEN_TTL_SECONDS=${CAST_TOKEN_TTL_SECONDS:-}
+      - CAST_FFMPEG_PATH=${CAST_FFMPEG_PATH:-}
       # 可选：影视榜单推荐源（60s API）实例地址，官方公共实例有限流
       # - 60S_API_BASE=https://60s.crystelf.top

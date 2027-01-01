@@ -1,0 +1,168 @@
+/**
+ * 鸿蒙客户端投屏 JS Bridge 的 Web 侧封装。
+ *
+ * 原生侧通过 javaScriptProxy 注入 window.libretvCast.request(json)，
+ * 原生异步执行完成后通过 runJavaScript 调用
+ * window.__libretvCastResponse(id, ok, payloadJson) 回传结果。
+ * 本模块把该回调协议封装成 Promise，并只负责调用；没有 Bridge 时全部不可用。
+ */
+
+export interface CastDevice {
+  id: string;
+  name: string;
+}
+
+export type CastPlayMode = 'auto' | 'relay' | 'direct';
+
+export interface CastPrepareResult {
+  castUrl: string;
+  format: 'ts' | 'mp4';
+  contentType: string;
+  protocolInfo: string;
+  expiresAt: number;
+}
+
+export interface CastPlayResult {
+  mode: 'relay' | 'direct';
+}
+
+interface BridgeRequest {
+  id: string;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+interface PendingEntry {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+declare global {
+  interface Window {
+    libretvCast?: {
+      request: (payload: string) => void;
+    };
+    __libretvCastResponse?: (id: string, ok: boolean, payload: string) => void;
+  }
+}
+
+const pending = new Map<string, PendingEntry>();
+let seq = 0;
+let responseHandlerInstalled = false;
+
+function installResponseHandler(): void {
+  if (responseHandlerInstalled || typeof window === 'undefined') return;
+  responseHandlerInstalled = true;
+  window.__libretvCastResponse = (id, ok, payload) => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+
+    let data: unknown = null;
+    try {
+      data = payload ? JSON.parse(payload) : null;
+    } catch {
+      data = payload;
+    }
+    if (ok) {
+      entry.resolve(data);
+      return;
+    }
+    const message =
+      data && typeof data === 'object' && 'error' in data &&
+      typeof (data as { error?: unknown }).error === 'string' &&
+      (data as { error: string }).error
+        ? (data as { error: string }).error
+        : typeof data === 'string' && data
+          ? data
+          : '投屏操作失败';
+    entry.reject(new Error(message));
+  };
+}
+
+export function hasCastBridge(): boolean {
+  return typeof window !== 'undefined' && typeof window.libretvCast?.request === 'function';
+}
+
+export function callCastBridge<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  timeoutMs = 15_000
+): Promise<T> {
+  if (!hasCastBridge()) {
+    return Promise.reject(new Error('当前环境不支持投屏，请在 LibreTV 鸿蒙客户端内使用'));
+  }
+  installResponseHandler();
+  const id = `cast-${Date.now()}-${++seq}`;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error('投屏操作超时，请重试'));
+    }, timeoutMs);
+    pending.set(id, {
+      resolve: resolve as (value: unknown) => void,
+      reject,
+      timer,
+    });
+    const request: BridgeRequest = { id, method, params };
+    try {
+      window.libretvCast!.request(JSON.stringify(request));
+    } catch (err) {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(err instanceof Error ? err : new Error('调用投屏桥失败'));
+    }
+  });
+}
+
+/** 请求云端生成签名投屏地址（需要当前登录会话 Cookie） */
+export async function prepareCast(
+  url: string,
+  title: string,
+  signal?: AbortSignal
+): Promise<CastPrepareResult> {
+  const res = await fetch('/api/cast/prepare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ url, title, origin: window.location.origin }),
+    signal,
+  });
+  if (!res.ok) {
+    let message = `生成投屏地址失败（${res.status}）`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      /* 非 JSON 错误体 */
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as CastPrepareResult;
+}
+
+/** 发现同一局域网内的 DLNA 电视（原生 SSDP，约 2-3 秒） */
+export async function discoverCastDevices(): Promise<CastDevice[]> {
+  const result = await callCastBridge<{ devices?: CastDevice[] }>('discover', {}, 15_000);
+  return Array.isArray(result?.devices) ? result.devices : [];
+}
+
+/** 让指定电视开始播放投屏地址；mode 缺省由原生决定（默认本地中转） */
+export async function playCast(params: {
+  deviceId: string;
+  url: string;
+  title: string;
+  contentType: string;
+  protocolInfo: string;
+  mode?: CastPlayMode;
+}): Promise<CastPlayResult> {
+  const result = await callCastBridge<CastPlayResult>('play', { ...params }, 25_000);
+  return { mode: result?.mode === 'direct' ? 'direct' : 'relay' };
+}
+
+/** 停止当前投屏 */
+export async function stopCast(): Promise<void> {
+  await callCastBridge('stop', {}, 10_000);
+}

@@ -24,6 +24,7 @@ LibreTV Next.js 迁移版：免费在线视频聚合搜索与观看平台。基�
 - **源测试与订阅**：一键探活点播源与直播源（支持批量测活）；搜索时自动记录各源健康度，连续失败的源按阶梯时长自动停用（30 分钟 → 24 小时 → 长期），可一键恢复；订阅远程源列表（一份 LibreTV-SourceList JSON 可同时下发点播源与直播源，也可直接填 TVBOX 配置地址，自动导入其中可直接使用的接口），可导出分享
 - **首页推荐**：豆瓣（电影/剧集分类浏览）、Bangumi 新番放送表或影视榜单（豆瓣周榜 + 百度热播，经 60s API），设置中切换；均服务端直连 + 缓存，Bangumi/榜单免 key 免配置（`60S_API_BASE` 可指向自部署 60s 实例）
 - **PWA**：可安装到桌面 / 主屏幕，亮暗双主题无首屏闪烁
+- **鸿蒙 DLNA 投屏**：`harmony/` 为 HarmonyOS NEXT 客户端（内嵌 LibreTV 网页 + DLNA 发现/控制 Bridge）；云端提供签名投屏流（HLS 经 ffmpeg 转封装为 MPEG-TS），默认经手机局域网 HTTP 中转兼容只认 HTTP 的 DLNA 电视，详见 [harmony/README.md](harmony/README.md)
 
 ## 部署
 

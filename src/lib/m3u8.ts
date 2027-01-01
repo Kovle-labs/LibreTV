@@ -35,8 +35,40 @@ export function makeAbsolute(url: string, base: string | undefined): string {
   }
 }
 
-/** 通过 URI 属性引用资源的标签：key/map，以及主播放列表里的备用音轨/字幕（EXT-X-MEDIA）和 I 帧播放列表 */
-const URI_ATTR_TAGS = ['#EXT-X-KEY', '#EXT-X-MAP', '#EXT-X-MEDIA:', '#EXT-X-I-FRAME-STREAM-INF', '#EXT-X-SESSION-KEY'];
+/**
+ * 任意 HLS 标签上的 URI 属性：URI="..."、SERVER-URI="..."、X-ASSET-URI="..." 等。
+ * 覆盖 KEY/MAP/MEDIA/I-FRAME/SESSION-KEY，也覆盖 LL-HLS 的 EXT-X-PART、
+ * EXT-X-PRELOAD-HINT、EXT-X-RENDITION-REPORT、EXT-X-CONTENT-STEERING 等。
+ */
+const URI_ATTR_RE = /([A-Za-z0-9-]*URI)="([^"]+)"/gi;
+
+/**
+ * 通用 m3u8 地址重写：每条 URI（分片、变体、key/map、备用音轨等）先按 baseUrl
+ * 解析为绝对地址，再交给 mapUri 生成新地址。投屏签名地址需要逐条生成 token，
+ * 因此把「地址映射」抽成回调，而不是固定的字符串前缀。
+ */
+export function rewriteM3u8With(
+  content: string,
+  baseUrl: string,
+  mapUri: (absoluteUri: string) => string,
+  depth = 0
+): string {
+  if (depth > 5) return content;
+  const lines = content.split('\n');
+  const out = lines.map((line) => {
+    if (line.startsWith('#')) {
+      if (!line.includes('URI=')) return line;
+      return line.replace(URI_ATTR_RE, (m, attr: string, uri: string) => {
+        if (isProxiedUri(uri)) return m;
+        return `${attr}="${mapUri(makeAbsolute(uri, baseUrl))}"`;
+      });
+    }
+    if (line.trim() === '') return line;
+    if (isProxiedUri(line)) return line;
+    return mapUri(makeAbsolute(line, baseUrl));
+  });
+  return out.join('\n');
+}
 
 /** 将 m3u8 中的地址改写为经过本站代理的地址（分片/key/map 同样改写）。
  *  prefix 可指定代理地址基座（直播流走 /api/live/stream?url=，点播默认 /api/proxy?url=） */
@@ -46,20 +78,12 @@ export function rewriteM3u8(
   depth = 0,
   prefix: string = PROXY_BASE
 ): string {
-  if (depth > 5) return content;
-  const lines = content.split('\n');
-  const out = lines.map((line) => {
-    if (URI_ATTR_TAGS.some((tag) => line.startsWith(tag))) {
-      return line.replace(/(URI=")([^"]+)(")/g, (m, p1: string, uri: string, p2: string) => {
-        if (isProxiedUri(uri)) return m;
-        return p1 + prefix + encodeURIComponent(makeAbsolute(uri, baseUrl)) + p2;
-      });
-    }
-    if (line.startsWith('#') || line.trim() === '') return line;
-    if (isProxiedUri(line)) return line;
-    return prefix + encodeURIComponent(makeAbsolute(line, baseUrl));
-  });
-  return out.join('\n');
+  return rewriteM3u8With(
+    content,
+    baseUrl,
+    (absoluteUri) => prefix + encodeURIComponent(absoluteUri),
+    depth
+  );
 }
 
 /**

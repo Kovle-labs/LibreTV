@@ -29,6 +29,7 @@ import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
+import { CastButton } from '@/components/cast-button';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -308,6 +309,11 @@ function WatchContent() {
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <CastButton
+              url={currentUrl}
+              title={videoTitle}
+              onCastStart={() => playerApiRef.current?.pause()}
+            />
             <button
               className="btn-ghost btn-sm"
               onClick={() => {
