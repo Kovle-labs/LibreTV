@@ -1,0 +1,130 @@
+name: release-android
+
+# 打版本 tag（v*）或手动触发时，在 GitHub 官方 ubuntu-latest runner 上自动构建
+# 安卓客户端 APK（可直接下载安装到任意安卓或鸿蒙 4 及以下手机），并附加到对应 Release。
+#
+# 签名说明：
+# - 若配置了 Secrets（ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+#   ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD），使用你的正式密钥签名（覆盖安装不掉数据）；
+# - 未配置时自动使用调试密钥签名，同样可以直接在手机上点击安装。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '手动触发时：把 APK 附加到哪个已存在的 Release tag（如 v2.24.7）；留空则只产出 Actions artifact'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 读取版本号
+        id: meta
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: 解码可选正式签名密钥
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+
+      - name: 构建 Release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease -PlibretvVersion="${VER}" --no-daemon
+
+      - name: 整理发布产物与校验和
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist-android
+          APK_SRC="$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo '::error::未找到构建产出的 APK 文件'
+            ls -la android/app/build/outputs/apk/release || true
+            exit 1
+          fi
+          APK_NAME="libretv-${VER}-android.apk"
+          cp "$APK_SRC" "dist-android/${APK_NAME}"
+          (cd dist-android && sha256sum "${APK_NAME}" > SHA256SUMS-android)
+          ls -lh dist-android
+          cat dist-android/SHA256SUMS-android
+
+      - name: 上传 Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-android/*
+          retention-days: 14
+
+  publish-release:
+    name: Attach APK to GitHub Release
+    runs-on: ubuntu-latest
+    needs: build-apk
+    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: dist-android
+
+      - name: 附加到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$TAG_INPUT"
+          fi
+          if [ -z "$TAG" ]; then
+            echo '::error::无法确定目标 Release tag'; exit 1
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" > /dev/null; then
+            echo "::error::远端没有 tag ${TAG}，请先推送 tag 或检查输入"; exit 1
+          fi
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release ${TAG} 已存在，追加上传安卓 APK 附件"
+          else
+            gh release create "$TAG" --title "$TAG" --notes "包含安卓客户端安装包（\`libretv-*-android.apk\`），支持安卓手机及鸿蒙 4 及以下设备直接下载安装。"
+          fi
+          gh release upload "$TAG" dist-android/*.apk dist-android/SHA256SUMS-android --clobber

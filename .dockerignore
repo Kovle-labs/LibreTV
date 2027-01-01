@@ -12,6 +12,7 @@ tsconfig.tsbuildinfo
 # 本地环境与日志
 .env
 .env*.local
+.libretv-data
 *.log
 
 # 文档与编排文件（不参与镜像构建）
@@ -21,6 +22,7 @@ docs
 README.md
 LICENSE
 
-# 鸿蒙与 iOS 客户端工程（不参与服务端镜像构建）
+# 鸿蒙、iOS 与安卓客户端工程（不参与服务端镜像构建）
 harmony
 ios
+android
