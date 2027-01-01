@@ -11,7 +11,9 @@ services:
     ports:
       # 宿主机端口可通过 .env 的 LIBRETV_PORT 覆盖（容器内始终监听 8080）
       - "${LIBRETV_PORT:-8080}:8080"
-    # 无状态服务：观看历史在浏览器 IndexedDB、设置在 localStorage，无需挂载卷
+    # 持久化全站共享网盘配置（使用命名卷自动继承 nextjs 目录权限，重建容器不丢失）
+    volumes:
+      - libretv-data:/app/.libretv-data
     environment:
       # 必填：访问密码（在 .env 中设置，缺失时 compose 启动即报错提醒）
       - PASSWORD=${PASSWORD:?请在 .env 中设置 PASSWORD}
@@ -50,3 +52,6 @@ services:
       - CAST_FFMPEG_PATH=${CAST_FFMPEG_PATH:-}
       # 可选：影视榜单推荐源（60s API）实例地址，官方公共实例有限流
       # - 60S_API_BASE=https://60s.crystelf.top
+
+volumes:
+  libretv-data:
