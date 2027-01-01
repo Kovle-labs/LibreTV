@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildFfmpegRemuxArgs,
   openFfmpegRemux,
+  parseHlsExtraFlags,
   type FfmpegRemuxProcess,
 } from './cast-ffmpeg';
 
@@ -28,6 +29,15 @@ describe('buildFfmpegRemuxArgs', () => {
     expect(args.join(' ')).toContain('-protocol_whitelist http,tcp,crypto');
     expect(args.join(' ')).toContain('-allowed_extensions ALL');
     expect(args.join(' ')).toContain('-rw_timeout 15000000');
+  });
+
+  it('按 ffmpeg 帮助输出按需追加 allowed_segment_extensions 与 extension_picky', () => {
+    const flags = parseHlsExtraFlags(
+      '  -allowed_extensions <string>\n  -allowed_segment_extensions <string>\n  -extension_picky <boolean>\n'
+    );
+    expect(flags).toEqual(['-allowed_segment_extensions', 'ALL', '-extension_picky', '0']);
+    const args = buildFfmpegRemuxArgs('http://127.0.0.1:8080/api/cast/stream?token=abc', flags);
+    expect(args.join(' ')).toContain('-allowed_segment_extensions ALL -extension_picky 0');
   });
 });
 

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process';
 import { Readable } from 'node:stream';
 
 /**
@@ -10,7 +10,44 @@ import { Readable } from 'node:stream';
 
 export const FFMPEG_FIRST_CHUNK_TIMEOUT_MS = 15_000;
 
-export function buildFfmpegRemuxArgs(inputUrl: string): string[] {
+const hlsExtraFlagsCache = new Map<string, string[]>();
+
+/**
+ * 探测当前 ffmpeg 版本支持的 HLS 扩展名放行参数（每个 ffmpeg 路径只探测一次）：
+ * - FFmpeg 7.1+/8.x（Alpine 镜像）新增了 -allowed_segment_extensions，未放行会拒绝对
+ *   /api/cast/stream?token=... 分片的拉取；
+ * - 部分版本有 -extension_picky，关闭后可兼容无后缀或伪装后缀（如 .jpg 分片）的片源；
+ * - 旧版 ffmpeg 不认识这些选项，不能盲目传参，必须按 -h demuxer=hls 输出按需启用。
+ */
+export function parseHlsExtraFlags(helpOutput: string): string[] {
+  const flags: string[] = [];
+  if (helpOutput.includes('-allowed_segment_extensions')) {
+    flags.push('-allowed_segment_extensions', 'ALL');
+  }
+  if (helpOutput.includes('-extension_picky')) {
+    flags.push('-extension_picky', '0');
+  }
+  return flags;
+}
+
+function detectHlsExtraFlags(ffmpegPath: string): string[] {
+  const cached = hlsExtraFlagsCache.get(ffmpegPath);
+  if (cached) return cached;
+  try {
+    const out = execFileSync(ffmpegPath, ['-hide_banner', '-h', 'demuxer=hls'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const flags = parseHlsExtraFlags(out);
+    hlsExtraFlagsCache.set(ffmpegPath, flags);
+    return flags;
+  } catch {
+    return [];
+  }
+}
+
+export function buildFfmpegRemuxArgs(inputUrl: string, extraHlsFlags: string[] = []): string[] {
   return [
     '-hide_banner',
     '-loglevel', 'error',
@@ -23,6 +60,7 @@ export function buildFfmpegRemuxArgs(inputUrl: string): string[] {
     // 站内重写后的分片与 AES-128 密钥地址均为 /api/cast/stream?token=...（无 .ts/.key 后缀），
     // ffmpeg HLS 解复用器默认会按扩展名拦截，需显式放行（上游安全由站内代理的 SSRF 校验保证）
     '-allowed_extensions', 'ALL',
+    ...extraHlsFlags,
     // 上游分片静默卡死时让 ffmpeg 超时退出，避免进程无限挂起
     '-rw_timeout', '15000000',
     '-i', inputUrl,
@@ -38,7 +76,8 @@ export function spawnFfmpegRemux(
   inputUrl: string,
   ffmpegPath = process.env.CAST_FFMPEG_PATH?.trim() || 'ffmpeg'
 ): FfmpegRemuxProcess {
-  return spawn(ffmpegPath, buildFfmpegRemuxArgs(inputUrl), {
+  const extraFlags = detectHlsExtraFlags(ffmpegPath);
+  return spawn(ffmpegPath, buildFfmpegRemuxArgs(inputUrl, extraFlags), {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
