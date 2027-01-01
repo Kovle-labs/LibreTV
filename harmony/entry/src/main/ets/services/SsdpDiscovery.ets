@@ -1,13 +1,13 @@
 import { socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { CastDevice } from '../model/CastTypes';
-import { decodeXmlEntities, httpGetText, sleep } from './NetUtils';
+import { extractXmlTag, httpGetText, sleep } from './NetUtils';
 
 /**
  * SSDP 发现局域网内的 DLNA MediaRenderer：
- * 1. UDP 向 239.255.255.250:1900 发送 M-SEARCH；
+ * 1. UDP 向 239.255.255.250:1900 发送 M-SEARCH（发送两次降低组播丢包影响）；
  * 2. 收集单播响应里的 LOCATION；
- * 3. 拉取 device description XML，解析 friendlyName 与 AVTransport 的 controlURL。
+ * 3. 并行拉取 device description XML，解析 friendlyName 与 AVTransport 的 controlURL。
  */
 
 interface SsdpResponse {
@@ -17,7 +17,7 @@ interface SsdpResponse {
 }
 
 function parseSsdpResponse(text: string): SsdpResponse | null {
-  const lines = text.split('\r\n');
+  const lines = text.split(/\r?\n/);
   let location = '';
   let usn = '';
   let st = '';
@@ -43,20 +43,6 @@ function parseSsdpResponse(text: string): SsdpResponse | null {
   return { location: location, usn: usn, st: st };
 }
 
-function extractTag(xml: string, tag: string): string {
-  const open = '<' + tag + '>';
-  const close = '</' + tag + '>';
-  const start = xml.indexOf(open);
-  if (start < 0) {
-    return '';
-  }
-  const end = xml.indexOf(close, start + open.length);
-  if (end < 0) {
-    return '';
-  }
-  return decodeXmlEntities(xml.slice(start + open.length, end).trim());
-}
-
 function resolveUrl(base: string, rel: string): string {
   if (rel.startsWith('http://') || rel.startsWith('https://')) {
     return rel;
@@ -69,7 +55,7 @@ function resolveUrl(base: string, rel: string): string {
     return origin + rel;
   }
   const slash = base.lastIndexOf('/');
-  const dir = slash >= 0 ? base.slice(0, slash + 1) : base + '/';
+  const dir = slash >= hostStart ? base.slice(0, slash + 1) : origin + '/';
   return dir + rel;
 }
 
@@ -79,23 +65,25 @@ async function resolveDevice(entry: SsdpResponse): Promise<CastDevice | null> {
   if (avIndex < 0) {
     return null;
   }
-  const serviceStart = xml.lastIndexOf('<service>', avIndex);
+  const serviceStart = xml.lastIndexOf('<service', avIndex);
   const serviceEnd = xml.indexOf('</service>', avIndex);
   const blockStart = serviceStart >= 0 ? serviceStart : avIndex;
   const blockEnd = serviceEnd >= 0 ? serviceEnd + 10 : xml.length;
   const block = xml.slice(blockStart, blockEnd);
-  const controlUrl = extractTag(block, 'controlURL');
+  const controlUrl = extractXmlTag(block, 'controlURL');
   if (controlUrl.length === 0) {
     return null;
   }
-  const friendlyName = extractTag(xml, 'friendlyName');
-  const udn = extractTag(xml, 'UDN');
+  const friendlyName = extractXmlTag(xml, 'friendlyName');
+  const udn = extractXmlTag(xml, 'UDN');
+  const urlBase = extractXmlTag(xml, 'URLBase');
+  const base = urlBase.length > 0 ? urlBase : entry.location;
   const id = udn.length > 0 ? udn : (entry.usn.length > 0 ? entry.usn : entry.location);
   const name = friendlyName.length > 0 ? friendlyName : 'DLNA 电视';
   return {
     id: id,
     name: name,
-    controlUrl: resolveUrl(entry.location, controlUrl),
+    controlUrl: resolveUrl(base, controlUrl),
     location: entry.location,
   };
 }
@@ -135,7 +123,18 @@ export async function discoverDevices(timeoutMs: number = 2500): Promise<CastDev
       address: { address: '239.255.255.250', port: 1900, family: 1 },
     });
 
-    await sleep(timeoutMs);
+    // Wi-Fi 组播容易丢包：间隔 600ms 再发一次
+    const firstWait = Math.min(600, timeoutMs);
+    await sleep(firstWait);
+    try {
+      await udp.send({
+        data: message,
+        address: { address: '239.255.255.250', port: 1900, family: 1 },
+      });
+    } catch (e) {
+      // 第二次发送失败不影响已收到响应的设备
+    }
+    await sleep(Math.max(0, timeoutMs - firstWait));
   } finally {
     try {
       await udp.close();
@@ -144,16 +143,18 @@ export async function discoverDevices(timeoutMs: number = 2500): Promise<CastDev
     }
   }
 
-  const devices: CastDevice[] = [];
   const entries: SsdpResponse[] = Array.from(responses.values());
+  const tasks: Array<Promise<CastDevice | null>> = [];
   for (let i = 0; i < entries.length; i++) {
-    try {
-      const device = await resolveDevice(entries[i]);
-      if (device !== null) {
-        devices.push(device);
-      }
-    } catch (e) {
-      // 单台电视描述拉取失败不影响其他设备
+    const entry = entries[i];
+    tasks.push(resolveDevice(entry).catch((): CastDevice | null => null));
+  }
+  const resolved = await Promise.all(tasks);
+  const devices: CastDevice[] = [];
+  for (let i = 0; i < resolved.length; i++) {
+    const device = resolved[i];
+    if (device !== null) {
+      devices.push(device);
     }
   }
   return devices;

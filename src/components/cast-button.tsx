@@ -52,6 +52,7 @@ export function CastButton({
   const activeRef = useRef<ActiveCast | null>(null);
   const discoverSeqRef = useRef(0);
   const playSeqRef = useRef(0);
+  const prepareAbortRef = useRef<AbortController | null>(null);
   const onCastStartRef = useRef(onCastStart);
   onCastStartRef.current = onCastStart;
 
@@ -64,9 +65,13 @@ export function CastButton({
     setSupported(hasCastBridge());
   }, []);
 
-  // 卸载时若仍在投屏，通知原生停止
+  // 卸载时：取消未完成的 prepare、递增序号让在途 play 完成后自动 stop、并停止已生效的投屏
   useEffect(() => {
     return () => {
+      discoverSeqRef.current += 1;
+      playSeqRef.current += 1;
+      prepareAbortRef.current?.abort();
+      prepareAbortRef.current = null;
       if (activeRef.current) {
         void stopCast().catch(() => {});
       }
@@ -80,6 +85,8 @@ export function CastButton({
     prevUrlRef.current = url;
     discoverSeqRef.current += 1;
     playSeqRef.current += 1;
+    prepareAbortRef.current?.abort();
+    prepareAbortRef.current = null;
     if (activeRef.current) {
       void stopCast().catch(() => {});
       activeRef.current = null;
@@ -116,9 +123,10 @@ export function CastButton({
   const handleOpen = () => {
     setOpen(true);
     setError('');
-    if (!activeRef.current) {
-      void startDiscover();
-    }
+    if (activeRef.current) return;
+    // 正在连接电视（play 在途）时只展示进行中状态，不重新搜索，避免旧请求完成后强制投屏
+    if (phase === 'starting') return;
+    void startDiscover();
   };
 
   const handleClose = () => {
@@ -132,11 +140,14 @@ export function CastButton({
   const handleCast = useCallback(
     async (device: CastDevice) => {
       const seq = ++playSeqRef.current;
+      prepareAbortRef.current?.abort();
+      const abort = new AbortController();
+      prepareAbortRef.current = abort;
       setPhase('starting');
       setStartingId(device.id);
       setError('');
       try {
-        const prepared = await prepareCast(url, title);
+        const prepared = await prepareCast(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
         const result = await playCast({
           deviceId: device.id,
@@ -146,7 +157,11 @@ export function CastButton({
           protocolInfo: prepared.protocolInfo,
           mode: 'auto',
         });
-        if (seq !== playSeqRef.current) return;
+        // playCast 期间用户已换集/卸载/取消：原生可能已开始投屏，主动补发一次 stop
+        if (seq !== playSeqRef.current) {
+          void stopCast().catch(() => {});
+          return;
+        }
         setActiveCast({
           deviceId: device.id,
           deviceName: device.name,
@@ -163,7 +178,12 @@ export function CastButton({
         if (seq !== playSeqRef.current) return;
         setPhase('ready');
         setStartingId('');
+        if (err instanceof Error && err.name === 'AbortError') return;
         setError(err instanceof Error ? err.message : '投屏失败，请重试');
+      } finally {
+        if (prepareAbortRef.current === abort) {
+          prepareAbortRef.current = null;
+        }
       }
     },
     [url, title, toast]
@@ -173,6 +193,8 @@ export function CastButton({
     if (!activeRef.current) return;
     playSeqRef.current += 1;
     discoverSeqRef.current += 1;
+    prepareAbortRef.current?.abort();
+    prepareAbortRef.current = null;
     try {
       await stopCast();
     } catch {

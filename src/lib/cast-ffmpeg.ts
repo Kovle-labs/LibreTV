@@ -15,6 +15,13 @@ export function buildFfmpegRemuxArgs(inputUrl: string): string[] {
     '-hide_banner',
     '-loglevel', 'error',
     '-nostdin',
+    // 按原始帧率读取输入，避免云服务器以远高于电视播放码率的速度灌流：
+    // 手机本地中转没有可暂停的拉流 API，不限速会让待发送队列无限增长直至 OOM
+    '-re',
+    // 纵深防御：即使清单里混入未重写的 URL，也禁止 ffmpeg 走 file/https 等协议
+    '-protocol_whitelist', 'http,tcp,crypto',
+    // 上游分片静默卡死时让 ffmpeg 超时退出，避免进程无限挂起
+    '-rw_timeout', '15000000',
     '-i', inputUrl,
     '-c', 'copy',
     '-f', 'mpegts',

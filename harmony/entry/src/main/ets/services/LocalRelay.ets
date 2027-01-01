@@ -6,8 +6,11 @@ import { util } from '@kit.ArkTS';
  * 电视只接受 http:// 时，由手机在局域网起一个临时 HTTP 服务，
  * 把云端签名投屏流（HTTPS 或 HTTP 均可）边拉边转发给电视。
  *
- * 仅实现 DLNA 拉流所需的 GET：读取请求头 → 校验随机路径 → 请求云端签名流 →
- * 把响应头与数据块写回 TCP 连接。随机路径在每次投屏时重新生成。
+ * 仅实现 DLNA 拉流所需的 GET/HEAD：读取请求头 → 校验随机路径 → 请求云端签名流 →
+ * 确认状态码后再把响应头与数据块写回 TCP 连接。随机路径在每次投屏时重新生成。
+ *
+ * 内存保护：云端 ffmpeg 已用 -re 按实时码率输出，这里仍限制待发送队列上限
+ * （电视暂停/断流时最多缓存 MAX_PENDING_BYTES），超过即终止上游与连接，避免 OOM。
  */
 
 interface RelayHttpRequest {
@@ -15,6 +18,16 @@ interface RelayHttpRequest {
   path: string;
   range: string;
 }
+
+interface RelayUpstreamHeaders {
+  contentType: string;
+  contentRange: string;
+  contentLength: string;
+  acceptRanges: string;
+}
+
+const MAX_PENDING_BYTES = 16 * 1024 * 1024;
+const MAX_PRE_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 function parseRelayRequest(text: string): RelayHttpRequest {
   const lines = text.split('\r\n');
@@ -40,10 +53,30 @@ function parseRelayRequest(text: string): RelayHttpRequest {
   return { method: method, path: path, range: range };
 }
 
+function toHeaderRecord(obj: Object): Record<string, Object> {
+  if (typeof obj === 'string') {
+    try {
+      return JSON.parse(obj as string) as Record<string, Object>;
+    } catch (e) {
+      return {};
+    }
+  }
+  return obj as Record<string, Object>;
+}
+
 function readHeader(headers: Record<string, Object>, name: string): string {
-  const value = headers[name];
-  if (typeof value === 'string') {
-    return value as string;
+  const target = name.toLowerCase();
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === target) {
+      const value = headers[keys[i]];
+      if (typeof value === 'string') {
+        return value as string;
+      }
+      if (typeof value === 'number') {
+        return (value as number).toString();
+      }
+    }
   }
   return '';
 }
@@ -126,21 +159,65 @@ export class LocalRelay {
     let headerParsed = false;
     let closed = false;
     let closing = false;
+    let pendingBytes = 0;
     let sendChain: Promise<void> = Promise.resolve();
     let activeRequest: http.HttpRequest | null = null;
 
-    const enqueue = (data: string | ArrayBuffer): void => {
-      sendChain = sendChain.then((): Promise<void> => {
-        if (closed || closing) {
-          return Promise.resolve();
+    const destroyRequest = (): void => {
+      const req = activeRequest;
+      activeRequest = null;
+      if (req !== null) {
+        try {
+          req.destroy();
+        } catch (e) {
+          // 忽略
         }
-        return conn.send({ data: data }).catch(() => {
-          closed = true;
-        });
-      });
+      }
+      this.requests.delete(conn.clientId);
     };
 
-    // 等待已排队的数据全部发完再关闭连接，避免 404/502 响应头被提前丢弃
+    const cleanup = (): void => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      closing = true;
+      destroyRequest();
+      this.connections.delete(conn.clientId);
+      try {
+        conn.close().catch(() => {});
+      } catch (e) {
+        // 忽略
+      }
+    };
+
+    const enqueue = (data: string | ArrayBuffer): boolean => {
+      if (closed || closing) {
+        return false;
+      }
+      const size = typeof data === 'string' ? (data as string).length : (data as ArrayBuffer).byteLength;
+      if (pendingBytes + size > MAX_PENDING_BYTES) {
+        // 电视消费过慢或已暂停：超过上限直接断开，避免内存无限增长
+        cleanup();
+        return false;
+      }
+      pendingBytes += size;
+      sendChain = sendChain.then((): Promise<void> => {
+        if (closed) {
+          pendingBytes -= size;
+          return Promise.resolve();
+        }
+        return conn.send({ data: data }).then((): void => {
+          pendingBytes -= size;
+        }).catch((): void => {
+          pendingBytes -= size;
+          cleanup();
+        });
+      });
+      return true;
+    };
+
+    // 等待已排队的数据全部发完再关闭连接，避免响应头/尾部数据被提前丢弃
     const closeConnection = (): void => {
       if (closed || closing) {
         return;
@@ -148,22 +225,53 @@ export class LocalRelay {
       closing = true;
       sendChain.then((): void => {
         closed = true;
+        destroyRequest();
         conn.close().catch(() => {});
         this.connections.delete(conn.clientId);
       });
     };
 
-    const writeHead = (status: string, contentType: string, contentRange: string): void => {
-      const extra = contentRange.length > 0
-        ? 'Content-Range: ' + contentRange + '\r\nAccept-Ranges: bytes\r\n'
-        : '';
-      const head = 'HTTP/1.1 ' + status + '\r\n' +
-        'Content-Type: ' + contentType + '\r\n' +
-        extra +
-        'transferMode.dlna.org: Streaming\r\n' +
+    const writeHead = (
+      status: string,
+      contentType: string,
+      contentRange: string,
+      contentLength: string,
+      acceptRanges: string
+    ): void => {
+      let head = 'HTTP/1.1 ' + status + '\r\n' +
+        'Content-Type: ' + contentType + '\r\n';
+      if (contentRange.length > 0) {
+        head += 'Content-Range: ' + contentRange + '\r\n';
+      }
+      if (contentLength.length > 0) {
+        head += 'Content-Length: ' + contentLength + '\r\n';
+      }
+      if (acceptRanges.length > 0) {
+        head += 'Accept-Ranges: ' + acceptRanges + '\r\n';
+      }
+      head += 'transferMode.dlna.org: Streaming\r\n' +
         'Connection: close\r\n' +
         'Cache-Control: no-store\r\n' +
         '\r\n';
+      enqueue(head);
+    };
+
+    const sendErrorResponse = (code: number): void => {
+      let status = '502 Bad Gateway';
+      if (code === 401) {
+        status = '401 Unauthorized';
+      } else if (code === 403) {
+        status = '403 Forbidden';
+      } else if (code === 404) {
+        status = '404 Not Found';
+      }
+      const msg = 'Upstream error ' + code;
+      const head = 'HTTP/1.1 ' + status + '\r\n' +
+        'Content-Type: text/plain\r\n' +
+        'Content-Length: ' + msg.length + '\r\n' +
+        'Connection: close\r\n' +
+        'Cache-Control: no-store\r\n' +
+        '\r\n' + msg;
       enqueue(head);
     };
 
@@ -171,49 +279,101 @@ export class LocalRelay {
       const request = http.createHttp();
       activeRequest = request;
       this.requests.set(conn.clientId, request);
+
+      let responseCode = -1;
+      let responseHandled = false;
       let headersWritten = false;
-      const writeOnce = (status: string, contentType: string, contentRange: string): void => {
+      let ended = false;
+      let upstream: RelayUpstreamHeaders = {
+        contentType: '',
+        contentRange: '',
+        contentLength: '',
+        acceptRanges: '',
+      };
+      const pendingChunks: ArrayBuffer[] = [];
+      let pendingChunkBytes = 0;
+
+      const writeResponseHeadOnce = (): void => {
         if (headersWritten) {
           return;
         }
         headersWritten = true;
-        writeHead(status, contentType, contentRange);
+        const cr = upstream.contentRange;
+        const status = cr.length > 0 ? '206 Partial Content' : '200 OK';
+        const ct = upstream.contentType.length > 0 ? upstream.contentType : this.contentType;
+        let ar = upstream.acceptRanges;
+        if (cr.length > 0 && ar.length === 0) {
+          ar = 'bytes';
+        }
+        writeHead(status, ct, cr, upstream.contentLength, ar);
+      };
+
+      const handleResponseReady = (): void => {
+        if (responseHandled || closed || closing) {
+          return;
+        }
+        responseHandled = true;
+        if (responseCode < 200 || responseCode >= 400) {
+          // 云端 401/502/503 等错误不能包装成 200 视频流
+          sendErrorResponse(responseCode);
+          destroyRequest();
+          closeConnection();
+          return;
+        }
+        writeResponseHeadOnce();
+        for (let i = 0; i < pendingChunks.length; i++) {
+          if (!enqueue(pendingChunks[i])) {
+            break;
+          }
+        }
+        pendingChunks.length = 0;
+        pendingChunkBytes = 0;
+        if (ended) {
+          closeConnection();
+        }
       };
 
       request.on('headersReceive', (obj: Object) => {
-        if (closed) {
+        if (closed || closing) {
           return;
         }
-        const headers = obj as Record<string, Object>;
-        let ct = readHeader(headers, 'content-type');
-        if (ct.length === 0) {
-          ct = readHeader(headers, 'Content-Type');
-        }
-        let cr = readHeader(headers, 'content-range');
-        if (cr.length === 0) {
-          cr = readHeader(headers, 'Content-Range');
-        }
-        writeOnce(cr.length > 0 ? '206 Partial Content' : '200 OK',
-          ct.length > 0 ? ct : this.contentType, cr);
+        const headers = toHeaderRecord(obj);
+        upstream = {
+          contentType: readHeader(headers, 'content-type'),
+          contentRange: readHeader(headers, 'content-range'),
+          contentLength: readHeader(headers, 'content-length'),
+          acceptRanges: readHeader(headers, 'accept-ranges'),
+        };
       });
 
       request.on('dataReceive', (chunk: ArrayBuffer) => {
-        if (closed) {
+        if (closed || closing) {
           return;
         }
-        writeOnce('200 OK', this.contentType, '');
+        if (!responseHandled) {
+          pendingChunks.push(chunk);
+          pendingChunkBytes += chunk.byteLength;
+          if (pendingChunkBytes > MAX_PRE_RESPONSE_BYTES) {
+            cleanup();
+          }
+          return;
+        }
+        if (responseCode < 200 || responseCode >= 400) {
+          return;
+        }
+        writeResponseHeadOnce();
         enqueue(chunk);
       });
 
       request.on('dataEnd', () => {
-        this.requests.delete(conn.clientId);
-        if (closed) {
+        ended = true;
+        if (closed || closing || !responseHandled) {
           return;
         }
-        writeOnce('200 OK', this.contentType, '');
-        sendChain.then((): void => {
-          closeConnection();
-        });
+        if (responseCode < 200 || responseCode >= 400) {
+          return;
+        }
+        closeConnection();
       });
 
       const headers: Record<string, string> = {};
@@ -230,28 +390,64 @@ export class LocalRelay {
       };
 
       request.requestInStream(this.targetUrl, options).then((code: number) => {
-        if (closed) {
-          return;
-        }
-        if (code < 200 || code >= 400) {
-          if (!headersWritten) {
-            writeOnce('502 Bad Gateway', 'text/plain', '');
-          }
-          sendChain.then((): void => {
-            closeConnection();
-          });
-        }
+        responseCode = code;
+        handleResponseReady();
       }).catch(() => {
-        if (closed) {
+        if (closed || closing) {
           return;
         }
-        if (!headersWritten) {
-          writeOnce('502 Bad Gateway', 'text/plain', '');
-        }
-        sendChain.then((): void => {
+        if (!responseHandled) {
+          responseCode = 502;
+          responseHandled = true;
+          sendErrorResponse(502);
+          destroyRequest();
           closeConnection();
-        });
+        } else {
+          closeConnection();
+        }
       });
+    };
+
+    const respondHead = async (): Promise<void> => {
+      if (closed || closing) {
+        return;
+      }
+      if (this.contentType === 'video/mpeg') {
+        writeHead('200 OK', this.contentType, '', '', '');
+        closeConnection();
+        return;
+      }
+      // MP4 等直链：向上游发 HEAD 拿到 Content-Length / Accept-Ranges
+      const request = http.createHttp();
+      activeRequest = request;
+      this.requests.set(conn.clientId, request);
+      try {
+        const res = await request.request(this.targetUrl, {
+          method: http.RequestMethod.HEAD,
+          connectTimeout: 8000,
+          readTimeout: 8000,
+          usingCache: false,
+        });
+        const code: number = res.responseCode;
+        if (!closed && !closing) {
+          if (code >= 200 && code < 400) {
+            const headers = toHeaderRecord(res.header);
+            const ct = readHeader(headers, 'content-type');
+            const cl = readHeader(headers, 'content-length');
+            const ar = readHeader(headers, 'accept-ranges');
+            writeHead('200 OK', ct.length > 0 ? ct : this.contentType, '', cl, ar);
+          } else {
+            writeHead('502 Bad Gateway', 'text/plain', '', '', '');
+          }
+        }
+      } catch (e) {
+        if (!closed && !closing) {
+          writeHead('502 Bad Gateway', 'text/plain', '', '', '');
+        }
+      } finally {
+        destroyRequest();
+      }
+      closeConnection();
     };
 
     conn.on('message', (info: socket.SocketMessageInfo) => {
@@ -260,7 +456,7 @@ export class LocalRelay {
       }
       headerText += decoder.decodeToString(new Uint8Array(info.message));
       if (headerText.length > 16384) {
-        closeConnection();
+        cleanup();
         return;
       }
       if (!headerText.includes('\r\n\r\n')) {
@@ -269,14 +465,18 @@ export class LocalRelay {
       headerParsed = true;
       const req = parseRelayRequest(headerText);
       if (req.path !== '/r/' + this.pathId) {
-        writeHead('404 Not Found', 'text/plain', '');
+        writeHead('404 Not Found', 'text/plain', '', '', '');
         closeConnection();
         return;
       }
-      // 部分 DLNA 电视会先发 HEAD 探测媒体类型：只回头部，不拉流
+      // 部分 DLNA 电视会先发 HEAD 探测媒体类型
       if (req.method === 'HEAD') {
-        writeHead('200 OK', this.contentType, '');
-        closeConnection();
+        respondHead().catch((): void => {
+          if (!closed && !closing) {
+            writeHead('502 Bad Gateway', 'text/plain', '', '', '');
+            closeConnection();
+          }
+        });
         return;
       }
       startStreaming(req.range);
@@ -284,31 +484,21 @@ export class LocalRelay {
 
     conn.on('close', () => {
       closed = true;
+      closing = true;
+      destroyRequest();
       this.connections.delete(conn.clientId);
-      this.requests.delete(conn.clientId);
-      if (activeRequest !== null) {
-        try {
-          activeRequest.destroy();
-        } catch (e) {
-          // 忽略
-        }
-        activeRequest = null;
-      }
     });
 
     conn.on('error', () => {
       closed = true;
+      closing = true;
+      destroyRequest();
       this.connections.delete(conn.clientId);
-      this.requests.delete(conn.clientId);
-      if (activeRequest !== null) {
-        try {
-          activeRequest.destroy();
-        } catch (e) {
-          // 忽略
-        }
-        activeRequest = null;
+      try {
+        conn.close().catch(() => {});
+      } catch (e) {
+        // 忽略
       }
     });
   }
 }
-

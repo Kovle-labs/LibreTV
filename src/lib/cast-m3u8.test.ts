@@ -39,21 +39,26 @@ describe('rewriteCastM3u8', () => {
     '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
     '#EXT-X-MAP:URI="init.mp4"',
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio/zh.m3u8"',
+    '#EXT-X-PART:DURATION=1.0,URI="parts/part1.m4s"',
+    '#EXT-X-PRELOAD-HINT:TYPE=PART,URI="parts/part2.m4s"',
+    '#EXT-X-RENDITION-REPORT:URI="reports/low.m3u8"',
+    '#EXT-X-CONTENT-STEERING:SERVER-URI="steering.json"',
     '#EXTINF:4.0,',
     'seg-1.ts',
     '#EXTINF:4.0,',
     'https://cdn.example.com/abs/seg-2.ts',
   ].join('\n');
 
-  it('所有子 URI 都改写为带签名的投屏流地址', () => {
+  it('所有子 URI（含 LL-HLS 标签）都改写为带签名的投屏流地址', () => {
     const out = rewriteCastM3u8(content, base, 'https://tv.example.com', expiresAt);
     const urls = out
       .split('\n')
       .filter((line) => !line.startsWith('#') && line.trim())
       .concat(
-        Array.from(out.matchAll(/URI="([^"]+)"/g)).map((m) => m[1])
+        Array.from(out.matchAll(/(?:[A-Za-z0-9-]*URI)="([^"]+)"/g)).map((m) => m[1])
       );
-    expect(urls.length).toBe(5);
+    // key + map + media + part + preload-hint + rendition-report + content-steering + 2 个分片
+    expect(urls.length).toBe(9);
     for (const url of urls) {
       expect(url.startsWith('https://tv.example.com/api/cast/stream?token=')).toBe(true);
       const payload = verifyCastToken(extractToken(url));
@@ -75,5 +80,11 @@ describe('rewriteCastM3u8', () => {
     expect(verifyCastToken(extractToken(mapMatch![1]))?.u).toBe('https://origin.example.com/hls/init.mp4');
     const mediaMatch = out.match(/#EXT-X-MEDIA:.*URI="([^"]+)"/);
     expect(verifyCastToken(extractToken(mediaMatch![1]))?.u).toBe('https://origin.example.com/hls/audio/zh.m3u8');
+    const partMatch = out.match(/#EXT-X-PART:.*URI="([^"]+)"/);
+    expect(verifyCastToken(extractToken(partMatch![1]))?.u).toBe('https://origin.example.com/hls/parts/part1.m4s');
+    const hintMatch = out.match(/#EXT-X-PRELOAD-HINT:.*URI="([^"]+)"/);
+    expect(verifyCastToken(extractToken(hintMatch![1]))?.u).toBe('https://origin.example.com/hls/parts/part2.m4s');
+    const steeringMatch = out.match(/#EXT-X-CONTENT-STEERING:.*SERVER-URI="([^"]+)"/);
+    expect(verifyCastToken(extractToken(steeringMatch![1]))?.u).toBe('https://origin.example.com/hls/steering.json');
   });
 });

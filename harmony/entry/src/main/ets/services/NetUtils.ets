@@ -28,6 +28,19 @@ export function decodeXmlEntities(input: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/** 提取 XML 标签文本：兼容带属性（<tag xml:lang="zh">）和带命名空间前缀（<u:tag>）的写法 */
+export function extractXmlTag(xml: string, tag: string): string {
+  const re = new RegExp(
+    '<(?:[A-Za-z0-9_]+:)?' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</(?:[A-Za-z0-9_]+:)?' + tag + '>',
+    'i'
+  );
+  const match = xml.match(re);
+  if (match === null || match.length < 2) {
+    return '';
+  }
+  return decodeXmlEntities(match[1].trim());
+}
+
 export function errorMessage(err: Object): string {
   const e = err as Error;
   if (e && typeof e.message === 'string' && e.message.length > 0) {
@@ -59,23 +72,61 @@ export async function httpGetText(url: string, timeoutMs: number = 5000): Promis
   }
 }
 
-/** 获取当前默认网络的局域网 IPv4（跳过回环与链路本地地址） */
-export async function getLocalIpv4(): Promise<string> {
-  const net = await connection.getDefaultNet();
-  if (!net || net.netId === 0) {
-    return '';
+async function getIpv4FromNet(net: connection.NetHandle): Promise<string> {
+  try {
+    const props = await connection.getConnectionProperties(net);
+    for (let i = 0; i < props.linkAddresses.length; i++) {
+      const addr = props.linkAddresses[i].address;
+      const family = addr.family;
+      const isV4 = family === undefined || family === 1;
+      if (!isV4) {
+        continue;
+      }
+      if (addr.address !== '127.0.0.1' && !addr.address.startsWith('169.254.')) {
+        return addr.address;
+      }
+    }
+  } catch (e) {
+    // 单网络读取失败忽略
   }
-  const props = await connection.getConnectionProperties(net);
-  for (let i = 0; i < props.linkAddresses.length; i++) {
-    const addr = props.linkAddresses[i].address;
-    const family = addr.family;
-    const isV4 = family === undefined || family === 1;
-    if (!isV4) {
-      continue;
+  return '';
+}
+
+/**
+ * 获取手机局域网 IPv4：优先筛选 Wi-Fi 网络（避免 VPN tun 网卡或移动数据网卡），
+ * 没有 Wi-Fi 时再回退默认网络。
+ */
+export async function getLocalIpv4(): Promise<string> {
+  try {
+    const nets = await connection.getAllNets();
+    for (let i = 0; i < nets.length; i++) {
+      const net = nets[i];
+      const caps = await connection.getNetCapabilities(net);
+      let isWifi = false;
+      for (let j = 0; j < caps.bearerTypes.length; j++) {
+        if (caps.bearerTypes[j] === connection.NetBearType.BEARER_WIFI) {
+          isWifi = true;
+          break;
+        }
+      }
+      if (!isWifi) {
+        continue;
+      }
+      const ip = await getIpv4FromNet(net);
+      if (ip.length > 0) {
+        return ip;
+      }
     }
-    if (addr.address !== '127.0.0.1' && !addr.address.startsWith('169.254.')) {
-      return addr.address;
+  } catch (e) {
+    // 枚举网络失败时回退默认网络
+  }
+  try {
+    const net = await connection.getDefaultNet();
+    if (net && net.netId !== 0) {
+      return await getIpv4FromNet(net);
     }
+  } catch (e) {
+    // 忽略
   }
   return '';
 }

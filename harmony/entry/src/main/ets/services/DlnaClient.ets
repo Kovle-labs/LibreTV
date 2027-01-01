@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { CastDevice, CastPosition } from '../model/CastTypes';
-import { escapeXml, sleep } from './NetUtils';
+import { escapeXml, extractXmlTag, sleep } from './NetUtils';
 
 /** DLNA AVTransport SOAP 控制 */
 
@@ -91,33 +91,19 @@ function parseClockTime(text: string): number {
   return h * 3600 + m * 60 + s;
 }
 
-function extractTag(xml: string, tag: string): string {
-  const open = '<' + tag + '>';
-  const close = '</' + tag + '>';
-  const start = xml.indexOf(open);
-  if (start < 0) {
-    return '';
-  }
-  const end = xml.indexOf(close, start + open.length);
-  if (end < 0) {
-    return '';
-  }
-  return xml.slice(start + open.length, end).trim();
-}
-
 export async function getDevicePosition(device: CastDevice): Promise<CastPosition> {
   const infoXml = await soapRequest(
     device.controlUrl,
     'GetTransportInfo',
     '<InstanceID>0</InstanceID>'
   );
-  const state = extractTag(infoXml, 'CurrentTransportState');
+  const state = extractXmlTag(infoXml, 'CurrentTransportState');
   const posXml = await soapRequest(
     device.controlUrl,
     'GetPositionInfo',
     '<InstanceID>0</InstanceID>'
   );
-  const position = parseClockTime(extractTag(posXml, 'RelTime'));
-  const duration = parseClockTime(extractTag(posXml, 'TrackDuration'));
+  const position = parseClockTime(extractXmlTag(posXml, 'RelTime'));
+  const duration = parseClockTime(extractXmlTag(posXml, 'TrackDuration'));
   return { position: position, duration: duration, state: state };
 }

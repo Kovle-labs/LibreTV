@@ -32,6 +32,16 @@ export function initCastBridge(
   webController = web;
 }
 
+/** 页面/Ability 销毁时释放 Bridge 持有引用并停止投屏 */
+export function disposeCastBridge(): void {
+  const controller = castController;
+  castController = null;
+  webController = null;
+  if (controller !== null) {
+    controller.stop().catch(() => {});
+  }
+}
+
 function respond(id: string, ok: boolean, payload: string): void {
   const web = webController;
   if (web === null) {
@@ -78,6 +88,11 @@ async function execute(req: BridgeRequest): Promise<string> {
     const mode = params.mode !== undefined ? params.mode : 'auto';
     if (deviceId.length === 0 || url.length === 0) {
       throw new Error('缺少投屏参数');
+    }
+    // 只允许投屏桥传递云端签名投屏地址，避免网页通过 Bridge 把任意 URL 推给电视
+    const isHttp = url.startsWith('http://') || url.startsWith('https://');
+    if (!isHttp || url.indexOf('/api/cast/stream?') < 0) {
+      throw new Error('无效的投屏地址');
     }
     const usedMode = await controller.play(
       deviceId, url, title, contentType, protocolInfo, mode

@@ -1,7 +1,7 @@
 import { webview } from '@kit.ArkWeb';
 import { common, Want } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { CastBridge, initCastBridge } from '../services/CastBridge';
+import { CastBridge, disposeCastBridge, initCastBridge } from '../services/CastBridge';
 import { CastController } from '../services/CastController';
 
 @Entry
@@ -26,6 +26,25 @@ struct Index {
     this.loadSettings(ctx);
   }
 
+  aboutToDisappear(): void {
+    disposeCastBridge();
+  }
+
+  onBackPress(): boolean {
+    if (this.serverUrl.length === 0) {
+      return false;
+    }
+    try {
+      if (this.controller.accessBackward()) {
+        this.controller.backward();
+        return true;
+      }
+    } catch (e) {
+      // Web 组件尚未绑定控制器时忽略，按默认返回键退出
+    }
+    return false;
+  }
+
   private async loadSettings(ctx: common.UIAbilityContext): Promise<void> {
     try {
       const prefs = await preferences.getPreferences(ctx, 'libretv');
@@ -40,25 +59,59 @@ struct Index {
     this.ready = true;
   }
 
+  /**
+   * 归一化服务器地址：只保留 origin，scheme/host 转小写、去掉默认端口。
+   * ArkWeb 的 getRequestUrl() 会返回小写域名并去掉 :80/:443，
+   * 若不归一化会导致 isAllowedUrl 首次加载就误拦截。
+   */
   private normalizeServerUrl(input: string): string {
-    let url = input.trim();
-    while (url.endsWith('/')) {
-      url = url.slice(0, url.length - 1);
+    let raw = input.trim();
+    while (raw.endsWith('/')) {
+      raw = raw.slice(0, raw.length - 1);
     }
-    const scheme = url.indexOf('://');
-    if (scheme >= 0) {
-      const pathStart = url.indexOf('/', scheme + 3);
-      if (pathStart >= 0) {
-        url = url.slice(0, pathStart);
+    const schemeIdx = raw.indexOf('://');
+    if (schemeIdx <= 0) {
+      return '';
+    }
+    const scheme = raw.slice(0, schemeIdx).toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return '';
+    }
+    const rest = raw.slice(schemeIdx + 3);
+    const pathIdx = rest.indexOf('/');
+    const authority = pathIdx >= 0 ? rest.slice(0, pathIdx) : rest;
+    if (authority.length === 0 || authority.indexOf('@') >= 0) {
+      return '';
+    }
+    let host = authority.toLowerCase();
+    if (host.startsWith('[')) {
+      const close = host.indexOf(']');
+      if (close < 0) {
+        return '';
+      }
+    } else {
+      const colon = host.indexOf(':');
+      if (colon >= 0) {
+        const port = host.slice(colon + 1);
+        if (port.length === 0 || !/^\d+$/.test(port)) {
+          return '';
+        }
+        const hostname = host.slice(0, colon);
+        if ((scheme === 'http' && port === '80') || (scheme === 'https' && port === '443')) {
+          host = hostname;
+        }
       }
     }
-    return url;
+    if (host.length === 0) {
+      return '';
+    }
+    return scheme + '://' + host;
   }
 
   private async saveAndEnter(ctx: common.UIAbilityContext): Promise<void> {
     const url = this.normalizeServerUrl(this.inputUrl);
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      this.errorMsg = '请输入以 http:// 或 https:// 开头的地址';
+    if (url.length === 0) {
+      this.errorMsg = '请输入合法的 http:// 或 https:// 地址';
       return;
     }
     try {
@@ -74,7 +127,7 @@ struct Index {
   }
 
   private isAllowedUrl(url: string): boolean {
-    if (url.startsWith('about:') || url.startsWith('blob:') || url.startsWith('data:')) {
+    if (url.startsWith('about:') || url.startsWith('blob:')) {
       return true;
     }
     const base = this.serverUrl;

@@ -1,10 +1,11 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CastDevice, CastPosition } from '../model/CastTypes';
 import { discoverDevices } from './SsdpDiscovery';
 import { getDevicePosition, playOnDevice, stopDevice } from './DlnaClient';
 import { LocalRelay } from './LocalRelay';
-import { getLocalIpv4 } from './NetUtils';
+import { errorMessage, getLocalIpv4 } from './NetUtils';
 
 /**
  * 投屏会话控制器：持有发现的设备列表、当前投屏设备与本地中转服务。
@@ -43,7 +44,8 @@ export class CastController {
       );
       this.backgroundTaskActive = true;
     } catch (e) {
-      // 后台保活申请失败不影响投屏本身
+      // 后台保活申请失败不影响投屏本身，但记录日志便于真机排查
+      hilog.warn(0x0000, 'LibreTV', 'startBackgroundRunning failed: %{public}s', errorMessage(e));
     }
   }
 
@@ -103,7 +105,7 @@ export class CastController {
       } catch (err) {
         await this.relay.stop();
         if (mode === 'relay') {
-          throw new Error('本地中转启动失败：' + (err as Error).message);
+          throw new Error('本地中转启动失败：' + errorMessage(err));
         }
         usedRelay = false;
         tvUrl = url;
@@ -116,7 +118,7 @@ export class CastController {
       if (usedRelay) {
         await this.relay.stop();
       }
-      throw new Error((err as Error).message);
+      throw new Error(errorMessage(err));
     }
 
     this.activeDevice = device;

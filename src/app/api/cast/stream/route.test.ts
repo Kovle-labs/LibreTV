@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET } from './route';
+import { GET, HEAD } from './route';
 import { signCastToken, verifyCastToken } from '@/lib/cast-token';
 
 const state = vi.hoisted(() => ({
@@ -128,6 +128,73 @@ describe('GET /api/cast/stream', () => {
     expect(payload?.f).toBe('proxy');
     const keyLine = text.match(/#EXT-X-KEY:.*URI="([^"]+)"/);
     expect(keyLine?.[1].startsWith('https://tv.example.com/api/cast/stream?token=')).toBe(true);
+  });
+
+  it('无 .m3u8 后缀且 Content-Type 为 text/plain 的 #EXTM3U 清单会被嗅探并重写', async () => {
+    const playlist = [
+      '#EXTM3U',
+      '#EXTINF:4.0,',
+      'seg-1.ts',
+    ].join('\n');
+    state.upstream = async () => ({
+      res: new Response(playlist, {
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+      }),
+      finalUrl: 'https://cdn.example.com/play?id=123',
+    });
+    const token = signCastToken({ u: 'https://cdn.example.com/play?id=123', e: Date.now() + 60_000, f: 'proxy' });
+    const res = await GET(makeRequest(token));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('mpegurl');
+    const text = await res.text();
+    const segLine = text.split('\n').find((line) => line.includes('/api/cast/stream?token='));
+    expect(segLine).toBeTruthy();
+    expect(segLine!.startsWith('https://tv.example.com/api/cast/stream?token=')).toBe(true);
+    const payload = verifyCastToken(new URL(segLine!).searchParams.get('token') || '');
+    expect(payload?.u).toBe('https://cdn.example.com/seg-1.ts');
+  });
+
+  it('非清单二进制流经嗅探后仍完整透传', async () => {
+    state.upstream = async () => ({
+      res: new Response(new Uint8Array([0x00, 0x01, 0x02, 0x03]), {
+        status: 200,
+        headers: { 'content-type': 'video/mp2t' },
+      }),
+      finalUrl: 'https://cdn.example.com/seg.ts',
+    });
+    const token = signCastToken({ u: 'https://cdn.example.com/seg.ts', e: Date.now() + 60_000, f: 'proxy' });
+    const res = await GET(makeRequest(token));
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([0x00, 0x01, 0x02, 0x03]));
+  });
+
+  it('HEAD：ts 模式直接返回媒体头，不启动 ffmpeg', async () => {
+    const token = signCastToken({ u: 'https://cdn.example.com/a.m3u8', e: Date.now() + 60_000, f: 'ts' });
+    const res = await HEAD(makeRequest(token));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('video/mpeg');
+    expect(state.remuxCalls).toHaveLength(0);
+  });
+
+  it('HEAD：mp4 向上游发 HEAD 并透传长度/Range 头', async () => {
+    state.upstream = async () => ({
+      res: new Response(null, {
+        status: 200,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-length': '12345',
+          'accept-ranges': 'bytes',
+        },
+      }),
+      finalUrl: 'https://cdn.example.com/a.mp4',
+    });
+    const token = signCastToken({ u: 'https://cdn.example.com/a.mp4', e: Date.now() + 60_000, f: 'mp4' });
+    const res = await HEAD(makeRequest(token));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-length')).toBe('12345');
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(state.upstreamCalls[0]?.init?.method).toBe('HEAD');
   });
 
   it('上游 SSRF 拒绝映射为 403', async () => {

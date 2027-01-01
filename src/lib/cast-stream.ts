@@ -32,15 +32,22 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+/** 校验请求头里的 Host 是否像合法主机名（含端口），防止异常反代头拼出非法 origin */
+function isSafeHost(host: string): boolean {
+  return /^[A-Za-z0-9.\-:\[\]]+$/.test(host) && !host.startsWith('.') && !host.includes('..');
+}
+
 /** 从请求头推导外部可访问的 origin（x-forwarded-* 优先，用于反向代理场景） */
 export function originFromRequest(req: Request): string {
   const host =
     req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ||
     req.headers.get('host')?.trim() ||
     '';
-  if (!host) return '';
-  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
-  const proto = forwardedProto || (isLocalHost(host) ? 'http' : 'https');
+  if (!host || !isSafeHost(host)) return '';
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const proto = forwardedProto === 'http' || forwardedProto === 'https'
+    ? forwardedProto
+    : (isLocalHost(host) ? 'http' : 'https');
   return `${proto}://${host}`;
 }
 
@@ -118,11 +125,11 @@ export interface CastUpstreamResult {
 export async function fetchCastUpstream(
   targetUrl: string,
   req: Request,
-  options: { totalTimeoutMs?: number } = {}
+  options: { totalTimeoutMs?: number; method?: 'GET' | 'HEAD' } = {}
 ): Promise<CastUpstreamResult> {
   const headers: Record<string, string> = { 'User-Agent': CAST_UA, Accept: '*/*' };
   const range = req.headers.get('range');
-  if (range) headers.Range = range;
+  if (range && options.method !== 'HEAD') headers.Range = range;
 
   const signal = options.totalTimeoutMs
     ? AbortSignal.any([req.signal, AbortSignal.timeout(options.totalTimeoutMs)])
@@ -130,9 +137,121 @@ export async function fetchCastUpstream(
 
   return fetchWithSafeRedirects(
     targetUrl,
-    { headers, signal },
+    { headers, signal, method: options.method || 'GET' },
     { headerTimeoutMs: CAST_HEADER_TIMEOUT_MS }
   );
+}
+
+export interface SniffM3u8Result {
+  /** 命中 HLS 时返回完整清单文本 */
+  m3u8: string | null;
+  /** 未命中时返回已把嗅探字节接回 body 的响应 */
+  response: Response | null;
+}
+
+function concatUint8(chunks: Uint8Array[], total: number): Uint8Array {
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
+}
+
+/**
+ * 嗅探上游响应体是否为 HLS 清单（#EXTM3U）。
+ * 不能只依赖 Content-Type/URL 后缀：采集站常见无后缀地址返回 text/plain 或
+ * application/octet-stream，如果原样透传给 ffmpeg，ffmpeg 会按 HLS 解析并直接请求
+ * 清单里的原始 URL，绕过逐跳 SSRF 校验。
+ * 非 HLS 时把已读取的字节重新拼回流，调用方按原样透传。
+ */
+export async function sniffM3u8Response(
+  res: Response,
+  timeoutMs: number = CAST_M3U8_READ_TIMEOUT_MS
+): Promise<SniffM3u8Result> {
+  if (!res.body) return { m3u8: null, response: res };
+  const reader = res.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const sniff = async (): Promise<SniffM3u8Result> => {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      let done = false;
+      while (total < 1024 && !done) {
+        const step = await reader.read();
+        if (step.done) {
+          done = true;
+          break;
+        }
+        if (step.value && step.value.length > 0) {
+          chunks.push(step.value);
+          total += step.value.length;
+        }
+      }
+      const head = concatUint8(chunks, total);
+      const text = new TextDecoder('utf-8')
+        .decode(head.slice(0, Math.min(head.length, 1024)))
+        .replace(/^\uFEFF/, '')
+        .trimStart();
+      if (text.startsWith('#EXTM3U')) {
+        const rest: Uint8Array[] = [head];
+        let restTotal = head.length;
+        while (!done) {
+          const step = await reader.read();
+          if (step.done) break;
+          if (step.value && step.value.length > 0) {
+            rest.push(step.value);
+            restTotal += step.value.length;
+          }
+        }
+        return { m3u8: new TextDecoder('utf-8').decode(concatUint8(rest, restTotal)), response: null };
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (head.length > 0) controller.enqueue(head);
+          if (done) {
+            controller.close();
+            return;
+          }
+          void (async () => {
+            try {
+              for (;;) {
+                const step = await reader.read();
+                if (step.done) {
+                  controller.close();
+                  return;
+                }
+                if (step.value && step.value.length > 0) controller.enqueue(step.value);
+              }
+            } catch (err) {
+              controller.error(err);
+            }
+          })();
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
+      const rebuilt = new Response(stream, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
+      return { m3u8: null, response: rebuilt };
+    };
+    return await Promise.race([
+      sniff(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void reader.cancel().catch(() => {});
+          reject(new Error('读取上游响应超时'));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** 读取 m3u8 文本（带总超时，避免上游卡住响应体） */
@@ -164,11 +283,11 @@ export function buildCastM3u8Response(text: string, status = 200): NextResponse 
   });
 }
 
-/** 透传上游流（分片/key/map/mp4）：保留 Range 相关头，不做缓存 */
-export function buildCastPassThroughResponse(
+/** 透传上游流的响应头（分片/key/map/mp4） */
+export function buildCastPassThroughHeaders(
   upstream: Response,
   options: { fallbackContentType?: string } = {}
-): NextResponse {
+): Headers {
   const outHeaders = new Headers();
   for (const name of [
     'content-type',
@@ -190,23 +309,36 @@ export function buildCastPassThroughResponse(
   }
   outHeaders.set('Cache-Control', 'no-store');
   outHeaders.set('Access-Control-Allow-Origin', '*');
+  return outHeaders;
+}
+
+/** 透传上游流（分片/key/map/mp4）：保留 Range 相关头，不做缓存 */
+export function buildCastPassThroughResponse(
+  upstream: Response,
+  options: { fallbackContentType?: string } = {}
+): NextResponse {
   return new NextResponse(upstream.body, {
     status: upstream.status,
-    headers: outHeaders,
+    headers: buildCastPassThroughHeaders(upstream, options),
   });
 }
 
 /** 投屏 TS 响应头 */
+export function buildCastTsHeaders(): Headers {
+  return new Headers({
+    'Content-Type': 'video/mpeg',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+    'X-Accel-Buffering': 'no',
+    'transferMode.dlna.org': 'Streaming',
+  });
+}
+
+/** 投屏 TS 响应 */
 export function buildCastTsResponse(stream: ReadableStream<Uint8Array>): NextResponse {
   return new NextResponse(stream, {
     status: 200,
-    headers: {
-      'Content-Type': 'video/mpeg',
-      'Cache-Control': 'no-store',
-      'Access-Control-Allow-Origin': '*',
-      'X-Accel-Buffering': 'no',
-      'transferMode.dlna.org': 'Streaming',
-    },
+    headers: buildCastTsHeaders(),
   });
 }
 
