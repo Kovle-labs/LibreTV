@@ -19,3 +19,7 @@ harmony/**/oh_modules/
 harmony/**/.preview/
 harmony/local.properties
 harmony/.idea/
+# iOS 客户端构建产物与本机配置
+ios/build/
+ios/**/xcuserdata/
+ios/**/*.xcworkspace/xcuserdata/

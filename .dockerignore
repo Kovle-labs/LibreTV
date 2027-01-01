@@ -21,5 +21,6 @@ docs
 README.md
 LICENSE
 
-# 鸿蒙客户端工程（不参与服务端镜像构建）
+# 鸿蒙与 iOS 客户端工程（不参与服务端镜像构建）
 harmony
+ios
