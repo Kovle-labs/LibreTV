@@ -28,6 +28,7 @@ export interface CastPlayParams {
   seconds?: number;
   volume?: number;
   muted?: boolean;
+  theme?: string;
 }
 
 export interface BridgeRequest {

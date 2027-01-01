@@ -1,19 +1,47 @@
 import { webview } from '@kit.ArkWeb';
 import { common, Want } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { CastBridge, disposeCastBridge, initCastBridge } from '../services/CastBridge';
+import { window } from '@kit.ArkUI';
+import { CastBridge, disposeCastBridge, initCastBridge, setThemeListener } from '../services/CastBridge';
 import { CastController } from '../services/CastController';
+
+/** 注入网页的主题监听器：实时把 LibreTV 的深/浅色切换同步到鸿蒙原生状态栏与安全区背景 */
+const THEME_SYNC_SCRIPT =
+  '(function(){' +
+  'function report(){' +
+  '  try{' +
+  '    var dark=document.documentElement.classList.contains("dark");' +
+  '    if(window.libretvCast&&window.libretvCast.request){' +
+  '      window.libretvCast.request(JSON.stringify({id:"theme",method:"setTheme",params:{theme:dark?"dark":"light"}}));' +
+  '    }' +
+  '  }catch(e){}' +
+  '}' +
+  'report();' +
+  'if(!window.__libretvThemeObserved){' +
+  '  window.__libretvThemeObserved=true;' +
+  '  new MutationObserver(report).observe(document.documentElement,{attributes:true,attributeFilter:["class"]});' +
+  '}' +
+  '})();';
 
 @Entry
 @Component
 struct Index {
+  @StorageProp('topAvoidHeight') topAvoidHeight: number = 0;
+  @StorageProp('bottomAvoidHeight') bottomAvoidHeight: number = 0;
+  @StorageProp('systemDark') @Watch('onSystemDarkChange') systemDark: boolean = true;
+
   @State serverUrl: string = '';
   @State inputUrl: string = '';
   @State errorMsg: string = '';
   @State ready: boolean = false;
+  @State webDark: boolean = true;
+  @State hasWebTheme: boolean = false;
+  @State isFullScreen: boolean = false;
+
   private controller: webview.WebviewController = new webview.WebviewController();
   private castController: CastController = new CastController();
   private bridge: CastBridge = new CastBridge();
+  private fullScreenHandler: FullScreenExitHandler | null = null;
   /** 每次冷启动附带时间戳参数加载首页，绕过反代/CDN 对 Next.js 静态首页的长缓存 */
   private launchToken: number = Date.now();
 
@@ -21,18 +49,89 @@ struct Index {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
+  private getMainWindow(): window.Window | null {
+    const win = AppStorage.get<window.Window>('mainWindow');
+    return win !== undefined ? win : null;
+  }
+
+  private effectiveDark(): boolean {
+    return this.hasWebTheme ? this.webDark : this.systemDark;
+  }
+
+  private applySystemBarStyle(): void {
+    const win = this.getMainWindow();
+    if (win === null || this.isFullScreen) {
+      return;
+    }
+    const dark = this.effectiveDark();
+    win.setWindowSystemBarProperties({
+      statusBarColor: '#00000000',
+      navigationBarColor: '#00000000',
+      statusBarContentColor: dark ? '#FFFFFF' : '#1A1A1A',
+      navigationBarContentColor: dark ? '#FFFFFF' : '#1A1A1A',
+    }).catch(() => {});
+  }
+
+  onSystemDarkChange(): void {
+    if (!this.hasWebTheme) {
+      this.applySystemBarStyle();
+    }
+  }
+
+  private enterFullScreenMode(event: FullScreenEnterEvent): void {
+    this.fullScreenHandler = event.handler;
+    this.isFullScreen = true;
+    const win = this.getMainWindow();
+    if (win === null) {
+      return;
+    }
+    win.setWindowSystemBarEnable([]).catch(() => {});
+    const vw = event.videoWidth !== undefined ? event.videoWidth : 0;
+    const vh = event.videoHeight !== undefined ? event.videoHeight : 0;
+    const isPortraitVideo = vw > 0 && vh > 0 && vh > vw;
+    const targetOrientation = isPortraitVideo
+      ? window.Orientation.PORTRAIT
+      : window.Orientation.AUTO_ROTATION_LANDSCAPE;
+    win.setPreferredOrientation(targetOrientation).catch(() => {});
+  }
+
+  private exitFullScreenMode(): void {
+    this.fullScreenHandler = null;
+    this.isFullScreen = false;
+    const win = this.getMainWindow();
+    if (win === null) {
+      return;
+    }
+    win.setPreferredOrientation(window.Orientation.PORTRAIT).catch(() => {});
+    win.setWindowSystemBarEnable(['status', 'navigation']).catch(() => {});
+    this.applySystemBarStyle();
+  }
+
   aboutToAppear(): void {
     const ctx = this.abilityContext();
     this.castController.setContext(ctx);
     initCastBridge(this.castController, this.controller);
+    setThemeListener((isDark: boolean) => {
+      this.hasWebTheme = true;
+      this.webDark = isDark;
+      this.applySystemBarStyle();
+    });
+    this.applySystemBarStyle();
     this.loadSettings(ctx);
   }
 
   aboutToDisappear(): void {
+    if (this.isFullScreen) {
+      this.exitFullScreenMode();
+    }
     disposeCastBridge();
   }
 
   onBackPress(): boolean {
+    if (this.isFullScreen && this.fullScreenHandler !== null) {
+      this.fullScreenHandler.exitFullScreen();
+      return true;
+    }
     if (this.serverUrl.length === 0) {
       return false;
     }
@@ -154,38 +253,40 @@ struct Index {
       Text('LibreTV 投屏')
         .fontSize(26)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#FFFFFF')
+        .fontColor(this.effectiveDark() ? '#E6F2FF' : '#1A1A1A')
       Text('输入你的 LibreTV 服务器地址')
         .fontSize(14)
-        .fontColor('#9CA3AF')
+        .fontColor(this.effectiveDark() ? '#8599B2' : '#5F6368')
       TextInput({ placeholder: 'https://tv.example.com', text: this.inputUrl })
         .onChange((value: string) => {
           this.inputUrl = value;
         })
         .width('100%')
         .height(48)
-        .backgroundColor('#111827')
-        .fontColor('#FFFFFF')
-        .placeholderColor('#6B7280')
+        .backgroundColor(this.effectiveDark() ? '#16202E' : '#FFFFFF')
+        .fontColor(this.effectiveDark() ? '#E6F2FF' : '#1A1A1A')
+        .placeholderColor(this.effectiveDark() ? '#7A8CA6' : '#8A8F98')
+        .border({ width: 1, color: this.effectiveDark() ? '#223045' : '#E0E3E8' })
         .borderRadius(10)
       if (this.errorMsg.length > 0) {
         Text(this.errorMsg)
           .fontSize(12)
-          .fontColor('#F87171')
+          .fontColor(this.effectiveDark() ? '#F87171' : '#DC2626')
           .width('100%')
       }
       Button('进入 LibreTV')
         .width('100%')
         .height(48)
-        .backgroundColor('#2563EB')
-        .fontColor('#FFFFFF')
+        .backgroundColor(this.effectiveDark() ? '#00B8E6' : '#2563EB')
+        .fontColor(this.effectiveDark() ? '#08131F' : '#FFFFFF')
+        .fontWeight(FontWeight.Medium)
         .borderRadius(10)
         .onClick(() => {
           this.saveAndEnter(this.abilityContext());
         })
       Text('需与电视连接同一 Wi-Fi；仅支持 DLNA 电视投屏')
         .fontSize(12)
-        .fontColor('#6B7280')
+        .fontColor(this.effectiveDark() ? '#7A8CA6' : '#6B7280')
         .margin({ top: 8 })
     }
     .width('100%')
@@ -195,20 +296,31 @@ struct Index {
   }
 
   build() {
-    Stack() {
+    Column() {
       if (!this.ready) {
         Column() {
           LoadingProgress()
             .width(36)
             .height(36)
-            .color('#FFFFFF')
+            .color(this.effectiveDark() ? '#E6F2FF' : '#2563EB')
         }
         .width('100%')
-        .height('100%')
+        .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
       } else if (this.serverUrl.length === 0) {
-        this.SettingsView()
+        Column() {
+          this.SettingsView()
+        }
+        .width('100%')
+        .layoutWeight(1)
       } else {
+        // 沉浸式顶部状态栏占位：与 LibreTV 顶栏背景色一致，全屏播放时隐藏
+        if (!this.isFullScreen && this.topAvoidHeight > 0) {
+          Row()
+            .width('100%')
+            .height(this.topAvoidHeight)
+            .backgroundColor(this.effectiveDark() ? '#141C29' : '#FFFFFF')
+        }
         Web({ src: this.serverUrl + '/?_t=' + this.launchToken, controller: this.controller })
           .javaScriptAccess(true)
           .domStorageAccess(true)
@@ -219,6 +331,19 @@ struct Index {
             name: 'libretvCast',
             methodList: ['request'],
             controller: this.controller,
+          })
+          .onPageEnd(() => {
+            try {
+              this.controller.runJavaScript(THEME_SYNC_SCRIPT).catch(() => {});
+            } catch (e) {
+              // 忽略
+            }
+          })
+          .onFullScreenEnter((event) => {
+            this.enterFullScreenMode(event);
+          })
+          .onFullScreenExit(() => {
+            this.exitFullScreenMode();
           })
           .onLoadIntercept((event) => {
             const requestUrl = event.data.getRequestUrl();
@@ -232,11 +357,18 @@ struct Index {
             return true;
           })
           .width('100%')
-          .height('100%')
+          .layoutWeight(1)
+        // 底部导航条避让区：与页面底色一致，全屏播放时隐藏
+        if (!this.isFullScreen && this.bottomAvoidHeight > 0) {
+          Row()
+            .width('100%')
+            .height(this.bottomAvoidHeight)
+            .backgroundColor(this.effectiveDark() ? '#0B101A' : '#F6F7F9')
+        }
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#0B101A')
+    .backgroundColor(this.effectiveDark() ? '#0B101A' : '#F6F7F9')
   }
 }

@@ -23,6 +23,7 @@ import { errorMessage } from './NetUtils';
 
 let castController: CastController | null = null;
 let webController: webview.WebviewController | null = null;
+let themeListener: ((isDark: boolean) => void) | null = null;
 
 export function initCastBridge(
   controller: CastController,
@@ -32,11 +33,16 @@ export function initCastBridge(
   webController = web;
 }
 
+export function setThemeListener(listener: ((isDark: boolean) => void) | null): void {
+  themeListener = listener;
+}
+
 /** 页面/Ability 销毁时释放 Bridge 持有引用并停止投屏 */
 export function disposeCastBridge(): void {
   const controller = castController;
   castController = null;
   webController = null;
+  themeListener = null;
   if (controller !== null) {
     controller.stop().catch(() => {});
   }
@@ -145,6 +151,14 @@ async function execute(req: BridgeRequest): Promise<string> {
   if (req.method === 'setMute') {
     const muted = req.params !== undefined && req.params.muted !== undefined ? req.params.muted : false;
     await controller.setMute(muted);
+    return '{}';
+  }
+
+  if (req.method === 'setTheme') {
+    const theme = req.params !== undefined && req.params.theme !== undefined ? req.params.theme : 'dark';
+    if (themeListener !== null) {
+      themeListener(theme !== 'light');
+    }
     return '{}';
   }
 
