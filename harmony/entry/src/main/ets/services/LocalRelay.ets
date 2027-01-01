@@ -27,7 +27,7 @@ interface RelayUpstreamHeaders {
   acceptRanges: string;
 }
 
-const MAX_PENDING_BYTES = 16 * 1024 * 1024;
+const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 const MAX_PRE_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 function parseRelayRequest(text: string): RelayHttpRequest {
@@ -203,6 +203,7 @@ export class LocalRelay {
       const size = typeof data === 'string' ? (data as string).length : (data as ArrayBuffer).byteLength;
       if (pendingBytes + size > MAX_PENDING_BYTES) {
         // 电视消费过慢或已暂停：超过上限直接断开，避免内存无限增长
+        hilog.warn(0x0000, 'LibreTV', 'Relay pendingBytes overflow (%d), closing', pendingBytes + size);
         cleanup();
         return false;
       }

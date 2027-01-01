@@ -312,7 +312,13 @@ function WatchContent() {
             <CastButton
               url={currentUrl}
               title={videoTitle}
+              getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
+              getDuration={() => playerApiRef.current?.getDuration() ?? 0}
               onCastStart={() => playerApiRef.current?.pause()}
+              onSyncProgress={handleProgress}
+              onCastStop={(pos) => {
+                if (pos > 0) playerApiRef.current?.seek(pos);
+              }}
             />
             <button
               className="btn-ghost btn-sm"

@@ -139,10 +139,15 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
 }
 
 async function handleRemux(req: Request, payload: CastTokenPayload): Promise<Response> {
+  const rawStart = new URL(req.url).searchParams.get('start');
+  const parsedStart = rawStart ? Number(rawStart) : 0;
+  const startSeconds =
+    Number.isFinite(parsedStart) && parsedStart > 0 ? Math.min(Math.floor(parsedStart), 86_400) : 0;
+
   // ffmpeg 通过站内回环读取签名清单，分片请求仍走本站代理与 SSRF 校验
   const proxyToken = signCastToken({ u: payload.u, e: payload.e, f: 'proxy' });
   const inputUrl = buildCastStreamUrl(castInternalOrigin(), proxyToken);
-  const opened = await openFfmpegRemux(inputUrl, { signal: req.signal });
+  const opened = await openFfmpegRemux(inputUrl, { signal: req.signal, startSeconds });
   if (!opened.ok) {
     return jsonError(opened.message, opened.status);
   }

@@ -25,10 +25,20 @@ describe('buildFfmpegRemuxArgs', () => {
     expect(args[args.indexOf('-i') + 1]).toBe('http://127.0.0.1:8080/api/cast/stream?token=abc');
     expect(args.join(' ')).toContain('-c copy');
     expect(args.join(' ')).toContain('-f mpegts pipe:1');
-    expect(args.join(' ')).toContain('-re');
+    expect(args.join(' ')).toContain('-readrate 1 -readrate_initial_burst 12');
     expect(args.join(' ')).toContain('-protocol_whitelist http,tcp,crypto');
     expect(args.join(' ')).toContain('-allowed_extensions ALL');
     expect(args.join(' ')).toContain('-rw_timeout 15000000');
+    expect(args).not.toContain('-ss');
+  });
+
+  it('传入起始秒数时在 -i 前添加 -ss', () => {
+    const args = buildFfmpegRemuxArgs('http://127.0.0.1:8080/api/cast/stream?token=abc', [], 325.7);
+    const ssIdx = args.indexOf('-ss');
+    const iIdx = args.indexOf('-i');
+    expect(ssIdx).toBeGreaterThan(-1);
+    expect(ssIdx).toBeLessThan(iIdx);
+    expect(args[ssIdx + 1]).toBe('325');
   });
 
   it('按 ffmpeg 帮助输出按需追加 allowed_segment_extensions 与 extension_picky', () => {

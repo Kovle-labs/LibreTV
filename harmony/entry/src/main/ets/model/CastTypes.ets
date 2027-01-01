@@ -4,12 +4,14 @@ export interface CastDevice {
   id: string;
   name: string;
   controlUrl: string;
+  renderingControlUrl: string;
   location: string;
 }
 
 export interface CastDeviceSummary {
   id: string;
   name: string;
+  supportsVolume: boolean;
 }
 
 export interface DiscoverResult {
@@ -23,6 +25,9 @@ export interface CastPlayParams {
   contentType?: string;
   protocolInfo?: string;
   mode?: string;
+  seconds?: number;
+  volume?: number;
+  muted?: boolean;
 }
 
 export interface BridgeRequest {
@@ -39,6 +44,11 @@ export interface CastPosition {
   position: number;
   duration: number;
   state: string;
+}
+
+export interface CastVolume {
+  volume: number;
+  muted: boolean;
 }
 
 export interface BridgeError {

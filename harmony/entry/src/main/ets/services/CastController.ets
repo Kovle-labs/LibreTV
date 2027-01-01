@@ -1,9 +1,19 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { CastDevice, CastPosition } from '../model/CastTypes';
+import { CastDevice, CastPosition, CastVolume } from '../model/CastTypes';
 import { discoverDevices } from './SsdpDiscovery';
-import { getDevicePosition, playOnDevice, stopDevice } from './DlnaClient';
+import {
+  getDevicePosition,
+  getDeviceVolume,
+  pauseDevice,
+  playOnDevice,
+  resumeDevice,
+  seekDevice,
+  setDeviceMute,
+  setDeviceVolume,
+  stopDevice,
+} from './DlnaClient';
 import { LocalRelay } from './LocalRelay';
 import { errorMessage, getLocalIpv4 } from './NetUtils';
 
@@ -87,7 +97,12 @@ export class CastController {
       throw new Error('电视不在设备列表中，请重新搜索');
     }
     if (this.activeDevice !== null) {
-      await this.stop();
+      if (this.activeDevice.id === device.id) {
+        // 同一台电视切流/跳转进度：只停旧中转，不发 Stop，避免电视退出播放界面
+        await this.relay.stop();
+      } else {
+        await this.stop();
+      }
     }
 
     let tvUrl = url;
@@ -151,6 +166,54 @@ export class CastController {
       throw new Error('当前没有正在投屏的设备');
     }
     return await getDevicePosition(device);
+  }
+
+  async pause(): Promise<void> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    await pauseDevice(device);
+  }
+
+  async resume(): Promise<void> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    await resumeDevice(device);
+  }
+
+  async seek(seconds: number): Promise<void> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    await seekDevice(device, seconds);
+  }
+
+  async getVolume(): Promise<CastVolume> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    return await getDeviceVolume(device);
+  }
+
+  async setVolume(volume: number): Promise<void> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    await setDeviceVolume(device, volume);
+  }
+
+  async setMute(muted: boolean): Promise<void> {
+    const device = this.activeDevice;
+    if (device === null) {
+      throw new Error('当前没有正在投屏的设备');
+    }
+    await setDeviceMute(device, muted);
   }
 
   isCasting(): boolean {

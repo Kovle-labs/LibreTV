@@ -10,6 +10,7 @@
 export interface CastDevice {
   id: string;
   name: string;
+  supportsVolume?: boolean;
 }
 
 export type CastPlayMode = 'auto' | 'relay' | 'direct';
@@ -24,6 +25,17 @@ export interface CastPrepareResult {
 
 export interface CastPlayResult {
   mode: 'relay' | 'direct';
+}
+
+export interface CastPositionResult {
+  position: number;
+  duration: number;
+  state: string;
+}
+
+export interface CastVolumeResult {
+  volume: number;
+  muted: boolean;
 }
 
 interface BridgeRequest {
@@ -165,4 +177,64 @@ export async function playCast(params: {
 /** 停止当前投屏 */
 export async function stopCast(): Promise<void> {
   await callCastBridge('stop', {}, 10_000);
+}
+
+/** 查询电视当前播放进度与状态 */
+export async function getCastPosition(): Promise<CastPositionResult> {
+  const result = await callCastBridge<Partial<CastPositionResult>>('getPosition', {}, 8_000);
+  return {
+    position: typeof result?.position === 'number' && Number.isFinite(result.position) ? result.position : 0,
+    duration: typeof result?.duration === 'number' && Number.isFinite(result.duration) ? result.duration : 0,
+    state: typeof result?.state === 'string' ? result.state : '',
+  };
+}
+
+/** 暂停电视播放 */
+export async function pauseCast(): Promise<void> {
+  await callCastBridge('pause', {}, 8_000);
+}
+
+/** 继续电视播放 */
+export async function resumeCast(): Promise<void> {
+  await callCastBridge('resume', {}, 8_000);
+}
+
+/** DLNA 原生跳转进度（适用于 MP4 直链等支持 Seek 的流） */
+export async function seekCast(seconds: number): Promise<void> {
+  await callCastBridge('seek', { seconds: Math.max(0, Math.floor(seconds)) }, 10_000);
+}
+
+/** 读取电视当前音量与静音状态 */
+export async function getCastVolume(): Promise<CastVolumeResult> {
+  const result = await callCastBridge<Partial<CastVolumeResult>>('getVolume', {}, 8_000);
+  return {
+    volume: typeof result?.volume === 'number' && Number.isFinite(result.volume) ? result.volume : 50,
+    muted: Boolean(result?.muted),
+  };
+}
+
+/** 设置电视音量（0-100） */
+export async function setCastVolume(volume: number): Promise<void> {
+  await callCastBridge('setVolume', { volume: Math.max(0, Math.min(100, Math.round(volume))) }, 8_000);
+}
+
+/** 设置电视静音状态 */
+export async function setCastMute(muted: boolean): Promise<void> {
+  await callCastBridge('setMute', { muted: Boolean(muted) }, 8_000);
+}
+
+/** 为 TS 转封装投屏地址附加/更新起始秒数参数（供服务端 ffmpeg -ss 跳转进度） */
+export function withCastStartOffset(castUrl: string, startSeconds: number): string {
+  const safe = Number.isFinite(startSeconds) && startSeconds > 0 ? Math.floor(startSeconds) : 0;
+  try {
+    const parsed = new URL(castUrl);
+    if (safe > 0) {
+      parsed.searchParams.set('start', String(safe));
+    } else {
+      parsed.searchParams.delete('start');
+    }
+    return parsed.toString();
+  } catch {
+    return castUrl;
+  }
 }

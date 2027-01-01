@@ -66,7 +66,11 @@ async function execute(req: BridgeRequest): Promise<string> {
     const list: CastDevice[] = await controller.discover();
     const summaries: CastDeviceSummary[] = [];
     for (let i = 0; i < list.length; i++) {
-      const summary: CastDeviceSummary = { id: list[i].id, name: list[i].name };
+      const summary: CastDeviceSummary = {
+        id: list[i].id,
+        name: list[i].name,
+        supportsVolume: list[i].renderingControlUrl.length > 0,
+      };
       summaries.push(summary);
     }
     const result: DiscoverResult = { devices: summaries };
@@ -109,6 +113,39 @@ async function execute(req: BridgeRequest): Promise<string> {
   if (req.method === 'getPosition') {
     const position = await controller.getPosition();
     return JSON.stringify(position);
+  }
+
+  if (req.method === 'pause') {
+    await controller.pause();
+    return '{}';
+  }
+
+  if (req.method === 'resume') {
+    await controller.resume();
+    return '{}';
+  }
+
+  if (req.method === 'seek') {
+    const seconds = req.params !== undefined && req.params.seconds !== undefined ? req.params.seconds : 0;
+    await controller.seek(seconds);
+    return '{}';
+  }
+
+  if (req.method === 'getVolume') {
+    const vol = await controller.getVolume();
+    return JSON.stringify(vol);
+  }
+
+  if (req.method === 'setVolume') {
+    const volume = req.params !== undefined && req.params.volume !== undefined ? req.params.volume : 0;
+    await controller.setVolume(volume);
+    return '{}';
+  }
+
+  if (req.method === 'setMute') {
+    const muted = req.params !== undefined && req.params.muted !== undefined ? req.params.muted : false;
+    await controller.setMute(muted);
+    return '{}';
   }
 
   throw new Error('不支持的投屏操作：' + req.method);

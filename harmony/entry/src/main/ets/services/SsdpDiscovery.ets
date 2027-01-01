@@ -59,31 +59,45 @@ function resolveUrl(base: string, rel: string): string {
   return dir + rel;
 }
 
-async function resolveDevice(entry: SsdpResponse): Promise<CastDevice | null> {
-  const xml = await httpGetText(entry.location, 4000);
-  const avIndex = xml.indexOf('urn:schemas-upnp-org:service:AVTransport');
-  if (avIndex < 0) {
-    return null;
+function extractServiceControlUrl(xml: string, serviceUrn: string, base: string): string {
+  const idx = xml.indexOf(serviceUrn);
+  if (idx < 0) {
+    return '';
   }
-  const serviceStart = xml.lastIndexOf('<service', avIndex);
-  const serviceEnd = xml.indexOf('</service>', avIndex);
-  const blockStart = serviceStart >= 0 ? serviceStart : avIndex;
+  const serviceStart = xml.lastIndexOf('<service', idx);
+  const serviceEnd = xml.indexOf('</service>', idx);
+  const blockStart = serviceStart >= 0 ? serviceStart : idx;
   const blockEnd = serviceEnd >= 0 ? serviceEnd + 10 : xml.length;
   const block = xml.slice(blockStart, blockEnd);
   const controlUrl = extractXmlTag(block, 'controlURL');
   if (controlUrl.length === 0) {
-    return null;
+    return '';
   }
-  const friendlyName = extractXmlTag(xml, 'friendlyName');
-  const udn = extractXmlTag(xml, 'UDN');
+  return resolveUrl(base, controlUrl);
+}
+
+async function resolveDevice(entry: SsdpResponse): Promise<CastDevice | null> {
+  const xml = await httpGetText(entry.location, 4000);
   const urlBase = extractXmlTag(xml, 'URLBase');
   const base = urlBase.length > 0 ? urlBase : entry.location;
+  const controlUrl = extractServiceControlUrl(xml, 'urn:schemas-upnp-org:service:AVTransport', base);
+  if (controlUrl.length === 0) {
+    return null;
+  }
+  const renderingControlUrl = extractServiceControlUrl(
+    xml,
+    'urn:schemas-upnp-org:service:RenderingControl',
+    base
+  );
+  const friendlyName = extractXmlTag(xml, 'friendlyName');
+  const udn = extractXmlTag(xml, 'UDN');
   const id = udn.length > 0 ? udn : (entry.usn.length > 0 ? entry.usn : entry.location);
   const name = friendlyName.length > 0 ? friendlyName : 'DLNA 电视';
   return {
     id: id,
     name: name,
-    controlUrl: resolveUrl(base, controlUrl),
+    controlUrl: controlUrl,
+    renderingControlUrl: renderingControlUrl,
     location: entry.location,
   };
 }
