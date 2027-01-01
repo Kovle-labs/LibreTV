@@ -12,3 +12,10 @@ vitest-results.json
 .zcode/
 .codebuddy/
 generated-images/
+# HarmonyOS 客户端构建产物与本机配置
+harmony/.hvigor/
+harmony/**/build/
+harmony/**/oh_modules/
+harmony/**/.preview/
+harmony/local.properties
+harmony/.idea/

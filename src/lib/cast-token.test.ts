@@ -1,0 +1,70 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { signCastToken, verifyCastToken } from './cast-token';
+
+beforeAll(() => {
+  process.env.PASSWORD = 'cast-test-password';
+  delete process.env.PROXY_SECRET;
+});
+
+describe('cast token', () => {
+  it('签发后能校验并还原 payload', () => {
+    const payload = {
+      u: 'https://cdn.example.com/video/index.m3u8',
+      e: Date.now() + 60_000,
+      f: 'ts' as const,
+    };
+    const token = signCastToken(payload);
+    expect(verifyCastToken(token)).toEqual(payload);
+  });
+
+  it('篡改 payload 后校验失败', () => {
+    const token = signCastToken({
+      u: 'https://cdn.example.com/a.mp4',
+      e: Date.now() + 60_000,
+      f: 'mp4',
+    });
+    const [body, sig] = token.split('.');
+    const forged = Buffer.from(
+      JSON.stringify({
+        u: 'https://cdn.example.com/evil.mp4',
+        e: Date.now() + 60_000,
+        f: 'mp4',
+      })
+    ).toString('base64url');
+    expect(verifyCastToken(`${forged}.${sig}`)).toBeNull();
+    expect(body).not.toBe(forged);
+  });
+
+  it('篡改签名后校验失败', () => {
+    const token = signCastToken({
+      u: 'https://cdn.example.com/a.m3u8',
+      e: Date.now() + 60_000,
+      f: 'proxy',
+    });
+    const tampered = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
+    expect(verifyCastToken(tampered)).toBeNull();
+  });
+
+  it('过期 token 校验失败', () => {
+    const token = signCastToken({
+      u: 'https://cdn.example.com/a.m3u8',
+      e: Date.now() - 1,
+      f: 'ts',
+    });
+    expect(verifyCastToken(token)).toBeNull();
+  });
+
+  it('非法格式或畸形 token 校验失败', () => {
+    expect(verifyCastToken('')).toBeNull();
+    expect(verifyCastToken('not-a-token')).toBeNull();
+    expect(verifyCastToken('abc.def')).toBeNull();
+    // 用合法签名签一个非法 format
+    const token = signCastToken({
+      u: 'https://cdn.example.com/a.m3u8',
+      e: Date.now() + 60_000,
+      // @ts-expect-error 故意传非法格式
+      f: 'exe',
+    });
+    expect(verifyCastToken(token)).toBeNull();
+  });
+});

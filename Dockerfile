@@ -19,6 +19,9 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=8080
 ENV HOSTNAME=0.0.0.0
 
+# 投屏 HLS 转封装（MPEG-TS）依赖 ffmpeg；仅运行阶段需要
+RUN apk add --no-cache ffmpeg
+
 # 非 root 用户
 RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
 
