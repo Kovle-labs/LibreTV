@@ -83,10 +83,10 @@ body {
 
 @layer components {
   .card {
-    @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200;
+    @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200 active:scale-[0.985];
   }
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-all duration-150 active:scale-[0.96] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100;
     /* 统一焦点环：键盘用户可见，与 .input 同一规格 */
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40;
   }
@@ -109,7 +109,7 @@ body {
   }
   /* 胶囊控件（筛选、分类标签）：统一内边距与圆角 */
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors;
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all duration-150 active:scale-95;
   }
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
@@ -153,6 +153,23 @@ body {
 @keyframes live-breathe {
   0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
   50% { opacity: 0.55; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+
+/* 投屏面板动效：柔和淡入上滑 + 雷达扫描脉冲 */
+@keyframes cast-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-cast-fade-in {
+  animation: cast-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes cast-radar {
+  0% { transform: scale(0.7); opacity: 0.7; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+.cast-radar-ring {
+  animation: cast-radar 1.6s cubic-bezier(0, 0.2, 0.8, 1) infinite;
 }
 
 /*

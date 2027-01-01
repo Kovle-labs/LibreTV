@@ -37,6 +37,8 @@ struct Index {
   @State webDark: boolean = true;
   @State hasWebTheme: boolean = false;
   @State isFullScreen: boolean = false;
+  @State loadProgress: number = 0;
+  @State showProgress: boolean = false;
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private castController: CastController = new CastController();
@@ -315,62 +317,95 @@ struct Index {
         .width('100%')
         .layoutWeight(1)
       } else {
-        // 沉浸式顶部状态栏占位：与 LibreTV 顶栏背景色一致，全屏播放时隐藏
+        // 沉浸式顶部状态栏占位：与 LibreTV 顶栏背景色一致，切换主题平滑渐变，全屏播放时隐藏
         if (!this.isFullScreen && this.topAvoidHeight > 0) {
           Row()
             .width('100%')
             .height(this.topAvoidHeight)
             .backgroundColor(this.effectiveDark() ? '#141C29' : '#FFFFFF')
+            .animation({ duration: 220, curve: Curve.EaseInOut })
+            .gesture(
+              LongPressGesture({ duration: 800 })
+                .onAction(() => {
+                  this.serverUrl = '';
+                })
+            )
         }
-        Web({ src: this.serverUrl + '/?_t=' + this.launchToken, controller: this.controller })
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .fileAccess(false)
-          .mixedMode(MixedMode.Compatible)
-          .javaScriptProxy({
-            object: this.bridge,
-            name: 'libretvCast',
-            methodList: ['request'],
-            controller: this.controller,
-          })
-          .onPageEnd(() => {
-            try {
-              this.controller.runJavaScript(THEME_SYNC_SCRIPT).catch(() => {});
-            } catch (e) {
-              // 忽略
-            }
-          })
-          .onFullScreenEnter((event) => {
-            this.enterFullScreenMode(event);
-          })
-          .onFullScreenExit(() => {
-            this.exitFullScreenMode();
-          })
-          .onLoadIntercept((event) => {
-            const requestUrl = event.data.getRequestUrl();
-            if (this.isAllowedUrl(requestUrl)) {
-              return false;
-            }
-            // 只允许 LibreTV 同源页面（包括子框架）访问 Bridge；外部链接用系统浏览器打开
-            if (event.data.isMainFrame()) {
-              this.openExternal(requestUrl);
-            }
-            return true;
-          })
-          .width('100%')
-          .layoutWeight(1)
-        // 底部导航条避让区：与页面底色一致，全屏播放时隐藏
+        Stack({ alignContent: Alignment.TopStart }) {
+          Web({ src: this.serverUrl + '/?_t=' + this.launchToken, controller: this.controller })
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .fileAccess(false)
+            .mixedMode(MixedMode.Compatible)
+            .javaScriptProxy({
+              object: this.bridge,
+              name: 'libretvCast',
+              methodList: ['request'],
+              controller: this.controller,
+            })
+            .onProgressChange((event) => {
+              const p = event ? event.newProgress : 0;
+              this.loadProgress = p;
+              if (p > 0 && p < 100) {
+                this.showProgress = true;
+              } else if (p >= 100) {
+                this.showProgress = false;
+              }
+            })
+            .onPageEnd(() => {
+              this.showProgress = false;
+              try {
+                this.controller.runJavaScript(THEME_SYNC_SCRIPT).catch(() => {});
+              } catch (e) {
+                // 忽略
+              }
+            })
+            .onFullScreenEnter((event) => {
+              this.enterFullScreenMode(event);
+            })
+            .onFullScreenExit(() => {
+              this.exitFullScreenMode();
+            })
+            .onLoadIntercept((event) => {
+              const requestUrl = event.data.getRequestUrl();
+              if (this.isAllowedUrl(requestUrl)) {
+                return false;
+              }
+              // 只允许 LibreTV 同源页面（包括子框架）访问 Bridge；外部链接用系统浏览器打开
+              if (event.data.isMainFrame()) {
+                this.openExternal(requestUrl);
+              }
+              return true;
+            })
+            .width('100%')
+            .height('100%')
+
+          // 顶部细加载进度条：提供即时视觉反馈，加载完成平滑淡出
+          if (!this.isFullScreen) {
+            Row()
+              .width(this.loadProgress + '%')
+              .height(2)
+              .backgroundColor(this.effectiveDark() ? '#00B8E6' : '#2563EB')
+              .opacity(this.showProgress ? 1 : 0)
+              .animation({ duration: 180, curve: Curve.EaseOut })
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        // 底部导航条避让区：与页面底色一致，切换主题平滑渐变，全屏播放时隐藏
         if (!this.isFullScreen && this.bottomAvoidHeight > 0) {
           Row()
             .width('100%')
             .height(this.bottomAvoidHeight)
             .backgroundColor(this.effectiveDark() ? '#0B101A' : '#F6F7F9')
+            .animation({ duration: 220, curve: Curve.EaseInOut })
         }
       }
     }
     .width('100%')
     .height('100%')
     .backgroundColor(this.effectiveDark() ? '#0B101A' : '#F6F7F9')
+    .animation({ duration: 220, curve: Curve.EaseInOut })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }

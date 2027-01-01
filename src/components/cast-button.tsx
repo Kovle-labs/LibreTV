@@ -43,14 +43,14 @@ interface ActiveCast {
 const MODE_STORAGE_KEY = 'libretv_cast_mode';
 
 function loadPreferredMode(): CastPlayMode {
-  if (typeof window === 'undefined') return 'auto';
+  if (typeof window === 'undefined') return 'direct';
   try {
     const saved = window.localStorage.getItem(MODE_STORAGE_KEY);
-    if (saved === 'direct' || saved === 'relay' || saved === 'auto') return saved;
+    if (saved === 'direct' || saved === 'relay') return saved;
   } catch {
     /* 忽略 */
   }
-  return 'auto';
+  return 'direct';
 }
 
 function savePreferredMode(mode: CastPlayMode): void {
@@ -64,8 +64,8 @@ function savePreferredMode(mode: CastPlayMode): void {
 
 /**
  * 投屏入口：只在鸿蒙客户端注入 window.libretvCast 后显示。
- * 支持：发现 DLNA 电视、从手机当前进度起投、电视进度回写手机、
- * 远程暂停/继续/拖动进度、电视音量调节、手机中转与电视直连切换。
+ * 默认「电视直连」；支持发现 DLNA 电视、从手机当前进度起投、电视进度回写手机、
+ * 换集自动续投、远程暂停/继续/拖动进度、电视音量调节与模式一键切换。
  */
 export function CastButton({
   url,
@@ -99,7 +99,7 @@ export function CastButton({
   const [startingId, setStartingId] = useState('');
   const [error, setError] = useState('');
   const [active, setActive] = useState<ActiveCast | null>(null);
-  const [preferredMode, setPreferredMode] = useState<CastPlayMode>('auto');
+  const [preferredMode, setPreferredMode] = useState<CastPlayMode>('direct');
 
   // 远程控制状态
   const [tvPosition, setTvPosition] = useState(0);
@@ -114,6 +114,7 @@ export function CastButton({
 
   const activeRef = useRef<ActiveCast | null>(null);
   const tvPositionRef = useRef(0);
+  const dragPosRef = useRef<number | null>(null);
   const discoverSeqRef = useRef(0);
   const playSeqRef = useRef(0);
   const prepareAbortRef = useRef<AbortController | null>(null);
@@ -153,31 +154,85 @@ export function CastButton({
     };
   }, []);
 
-  // 换集 / 换源：上一集的投屏必须停止，避免电视继续播放旧内容
+  // 换集 / 换源：若正在投屏，自动把新一集无缝续投到同一台电视（无需用户重新搜设备）
   const prevUrlRef = useRef(url);
   useEffect(() => {
     if (prevUrlRef.current === url) return;
     prevUrlRef.current = url;
     discoverSeqRef.current += 1;
-    playSeqRef.current += 1;
+    const seq = ++playSeqRef.current;
     prepareAbortRef.current?.abort();
     prepareAbortRef.current = null;
-    if (activeRef.current) {
-      void stopCast().catch(() => {});
-      activeRef.current = null;
-      setActive(null);
+
+    const currentActive = activeRef.current;
+    if (!currentActive || !url) {
+      if (currentActive) {
+        void stopCast().catch(() => {});
+        setActiveCast(null);
+      }
+      setOpen(false);
+      setPhase('idle');
+      setDevices([]);
+      setStartingId('');
+      setError('');
+      setTvPosition(0);
+      tvPositionRef.current = 0;
+      setTvDuration(0);
+      setTvPaused(false);
+      setDragPos(null);
+      dragPosRef.current = null;
+      return;
     }
-    setOpen(false);
-    setPhase('idle');
-    setDevices([]);
-    setStartingId('');
+
+    const abort = new AbortController();
+    prepareAbortRef.current = abort;
+    setSeeking(true);
     setError('');
     setTvPosition(0);
     tvPositionRef.current = 0;
     setTvDuration(0);
-    setTvPaused(false);
     setDragPos(null);
-  }, [url]);
+    dragPosRef.current = null;
+
+    void (async () => {
+      try {
+        const prepared = await prepareCast(url, title, abort.signal);
+        if (seq !== playSeqRef.current) return;
+        const result = await playCast({
+          deviceId: currentActive.deviceId,
+          url: prepared.castUrl,
+          title,
+          contentType: prepared.contentType,
+          protocolInfo: prepared.protocolInfo,
+          mode: currentActive.mode,
+        });
+        if (seq !== playSeqRef.current) {
+          void stopCast().catch(() => {});
+          return;
+        }
+        setActiveCast({
+          ...currentActive,
+          title,
+          mode: result.mode,
+          format: prepared.format,
+          baseCastUrl: prepared.castUrl,
+          contentType: prepared.contentType,
+          protocolInfo: prepared.protocolInfo,
+          startOffset: 0,
+        });
+        setTvPaused(false);
+        onCastStartRef.current?.();
+        toast(`已切到电视播放「${title}」`, 'success');
+      } catch (err) {
+        if (seq !== playSeqRef.current) return;
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setError(err instanceof Error ? err.message : '切集投屏失败，请重试');
+      } finally {
+        if (seq === playSeqRef.current) setSeeking(false);
+        if (prepareAbortRef.current === abort) prepareAbortRef.current = null;
+      }
+    })();
+  }, [url, title, toast]);
 
   // 投屏期间每 2.5 秒轮询电视进度并同步回手机观看记录
   useEffect(() => {
@@ -332,6 +387,7 @@ export function CastButton({
         tvPositionRef.current = initialPos;
         if (durationSec > 0) setTvDuration(durationSec);
         setTvPaused(false);
+        // 保持抽屉打开并直接切到遥控面板，方便用户顺手调音量或进度
         setActiveCast({
           deviceId: device.id,
           deviceName: device.name,
@@ -344,12 +400,11 @@ export function CastButton({
           protocolInfo: prepared.protocolInfo,
           startOffset,
         });
-        setOpen(false);
         setPhase('idle');
         setDevices([]);
         setStartingId('');
         onCastStartRef.current?.();
-        toast(`正在投屏到「${device.name}」`, 'success');
+        toast(`已投屏到「${device.name}」`, 'success');
       } catch (err) {
         if (seq !== playSeqRef.current) return;
         setPhase('ready');
@@ -407,12 +462,11 @@ export function CastButton({
             protocolInfo: cur.protocolInfo,
             mode: cur.mode,
           });
-          const updated: ActiveCast = {
+          setActiveCast({
             ...cur,
             mode: result.mode,
             startOffset: clamped,
-          };
-          setActiveCast(updated);
+          });
           setTvPosition(clamped);
           tvPositionRef.current = clamped;
           setTvPaused(false);
@@ -425,10 +479,18 @@ export function CastButton({
       } finally {
         setSeeking(false);
         setDragPos(null);
+        dragPosRef.current = null;
       }
     },
     [seeking, tvDuration]
   );
+
+  const commitDragSeek = useCallback(() => {
+    const target = dragPosRef.current;
+    if (target === null) return;
+    dragPosRef.current = null;
+    void handleSeekTo(target);
+  }, [handleSeekTo]);
 
   const handleSwitchMode = useCallback(async () => {
     const cur = activeRef.current;
@@ -462,7 +524,7 @@ export function CastButton({
       });
       setTvPaused(false);
       toast(
-        result.mode === 'direct' ? '已切换为电视直连模式' : '已切换为手机中转模式',
+        result.mode === 'direct' ? '已切换为电视直连' : '已切换为手机中转',
         'success'
       );
     } catch (err) {
@@ -480,7 +542,7 @@ export function CastButton({
       void setCastVolume(clamped).catch((err) => {
         setError(err instanceof Error ? err.message : '调节音量失败');
       });
-    }, 120);
+    }, 100);
   }, []);
 
   const handleToggleMute = useCallback(async () => {
@@ -513,6 +575,7 @@ export function CastButton({
     setStartingId('');
     setError('');
     setDragPos(null);
+    dragPosRef.current = null;
     onCastStopRef.current?.(lastPos);
     toast('已停止投屏', 'info');
   }, [toast]);
@@ -526,46 +589,74 @@ export function CastButton({
     <>
       <button
         type="button"
-        className={cn('btn-ghost btn-sm', className)}
+        className={cn(
+          'btn-ghost btn-sm relative',
+          active && 'border-accent/50 bg-accent/10 text-accent',
+          className
+        )}
         onClick={handleOpen}
         title={active ? `正在投屏到 ${active.deviceName}` : '投屏到电视'}
         aria-label={active ? `正在投屏到 ${active.deviceName}` : '投屏到电视'}
       >
-        <Icon name="cast" className={cn('w-4 h-4', active && 'text-accent')} />
-        <span className="hidden sm:inline">{active ? '投屏中' : '投屏'}</span>
-        <span className="sr-only sm:hidden">{active ? '投屏中' : '投屏'}</span>
+        <span className="relative flex items-center justify-center">
+          <Icon name="cast" className={cn('w-4 h-4', active && 'text-accent')} />
+          {active && (
+            <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent animate-pulse" />
+          )}
+        </span>
+        <span className="hidden sm:inline">{active ? '遥控' : '投屏'}</span>
+        <span className="sr-only sm:hidden">{active ? '投屏遥控' : '投屏'}</span>
       </button>
 
       <Drawer
         open={open}
         onClose={handleClose}
-        title={active ? '正在投屏' : '投屏到电视'}
+        title={active ? '投屏遥控' : '投屏到电视'}
         mobileSheet
       >
         {active ? (
-          <div className="space-y-4">
+          <div className="space-y-4 animate-cast-fade-in">
             {error && (
               <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs leading-relaxed text-danger">
                 {error}
               </div>
             )}
 
-            <div className="rounded-lg border border-line bg-surface-raised p-3.5 space-y-3">
+            {/* 顶部设备卡片 */}
+            <div className="rounded-xl border border-line bg-surface p-4 space-y-4">
               <div className="flex items-center gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent/10">
-                  <Icon name="cast" className="h-4 w-4 text-accent" />
+                <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent/15">
+                  <Icon name="cast" className="h-5 w-5 text-accent" />
+                  <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-success ring-2 ring-surface" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-content">{active.deviceName}</p>
+                  <p className="truncate text-sm font-semibold text-content">{active.deviceName}</p>
                   <p className="truncate text-xs text-muted">{active.title}</p>
                 </div>
-                <span className="shrink-0 rounded bg-surface px-2 py-0.5 text-[11px] text-muted border border-line">
-                  {active.mode === 'direct' ? '电视直连' : '手机中转'}
-                </span>
+                <button
+                  type="button"
+                  disabled={switchingMode || seeking}
+                  onClick={() => { void handleSwitchMode(); }}
+                  className="shrink-0 rounded-full border border-line bg-chip px-2.5 py-1 text-[11px] text-muted transition-all active:scale-95 hover:text-content disabled:opacity-50"
+                  title="点击切换传输模式"
+                >
+                  {switchingMode
+                    ? '切换中…'
+                    : active.mode === 'direct'
+                      ? '直连 · 切中转'
+                      : '中转 · 切直连'}
+                </button>
               </div>
 
-              {/* 进度条与快退/暂停/快进 */}
-              <div className="space-y-2 pt-1">
+              {/* 进度条 + 拖拽时间气泡 */}
+              <div className="space-y-2">
+                {dragPos !== null && (
+                  <div className="flex justify-center">
+                    <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-on-accent tabular-nums shadow-sm">
+                      松手跳转到 {formatTime(dragPos)}
+                    </span>
+                  </div>
+                )}
                 <input
                   type="range"
                   min={0}
@@ -573,68 +664,95 @@ export function CastButton({
                   step={1}
                   value={Math.min(displayedPos, sliderMax)}
                   disabled={seeking || tvDuration <= 0}
-                  onChange={(e) => setDragPos(Number(e.target.value))}
-                  onPointerUp={(e) => {
-                    const target = Number((e.currentTarget as HTMLInputElement).value);
-                    void handleSeekTo(target);
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    dragPosRef.current = val;
+                    setDragPos(val);
                   }}
-                  onKeyUp={(e) => {
-                    const target = Number((e.currentTarget as HTMLInputElement).value);
-                    void handleSeekTo(target);
-                  }}
-                  className="w-full accent-accent cursor-pointer disabled:opacity-50"
+                  onPointerUp={commitDragSeek}
+                  onTouchEnd={commitDragSeek}
+                  onMouseUp={commitDragSeek}
+                  onKeyUp={commitDragSeek}
+                  className="w-full h-2 accent-accent cursor-pointer disabled:opacity-50"
                   aria-label="投屏播放进度"
                 />
-                <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
+                <div className="flex items-center justify-between text-xs text-faint tabular-nums">
                   <span>{formatTime(displayedPos)}</span>
-                  <span>{seeking ? '正在跳转…' : tvDuration > 0 ? formatTime(tvDuration) : '--:--'}</span>
+                  <span>{seeking ? '正在缓冲跳转…' : tvDuration > 0 ? formatTime(tvDuration) : '--:--'}</span>
                 </div>
-                <div className="flex items-center justify-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={seeking}
-                    className="btn-ghost btn-sm text-xs px-3"
-                    onClick={() => { void handleSeekTo(Math.max(0, tvPosition - 15)); }}
-                  >
-                    -15秒
-                  </button>
-                  <button
-                    type="button"
-                    disabled={seeking}
-                    className="btn-primary btn-sm text-xs px-5"
-                    onClick={() => { void handleTogglePause(); }}
-                  >
-                    {tvPaused ? '继续播放' : '暂停'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={seeking}
-                    className="btn-ghost btn-sm text-xs px-3"
-                    onClick={() => { void handleSeekTo(tvPosition + 15); }}
-                  >
-                    +15秒
-                  </button>
-                </div>
+              </div>
+
+              {/* 大号居中播放控制区 */}
+              <div className="flex items-center justify-center gap-5 pt-1">
+                <button
+                  type="button"
+                  disabled={seeking}
+                  className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                  onClick={() => { void handleSeekTo(Math.max(0, tvPosition - 15)); }}
+                >
+                  -15s
+                </button>
+                <button
+                  type="button"
+                  disabled={seeking}
+                  className="flex h-14 w-14 items-center justify-center rounded-full bg-accent text-on-accent shadow-md transition-all active:scale-90 hover:bg-accent-hover disabled:opacity-50"
+                  onClick={() => { void handleTogglePause(); }}
+                  aria-label={tvPaused ? '继续播放' : '暂停'}
+                >
+                  {seeking ? (
+                    <Spinner size="sm" />
+                  ) : tvPaused ? (
+                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6 ml-0.5">
+                      <path d="M8 5.14v14l11-7-11-7z" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6">
+                      <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z" />
+                    </svg>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={seeking}
+                  className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                  onClick={() => { void handleSeekTo(tvPosition + 15); }}
+                >
+                  +15s
+                </button>
               </div>
 
               {/* 电视音量控制 */}
               {volumeSupported && (
-                <div className="flex items-center gap-2 pt-2 border-t border-line/60">
+                <div className="flex items-center gap-2.5 pt-3 border-t border-line/70">
                   <button
                     type="button"
-                    className="btn-ghost btn-sm text-xs shrink-0 px-2"
+                    className={cn(
+                      'flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-xs transition-all active:scale-90',
+                      muted
+                        ? 'border-danger/50 bg-danger/10 text-danger'
+                        : 'border-line bg-chip text-muted hover:text-content'
+                    )}
                     onClick={() => { void handleToggleMute(); }}
                     title={muted ? '取消静音' : '静音'}
+                    aria-label={muted ? '取消静音' : '静音'}
                   >
-                    {muted ? '已静音' : '音量'}
+                    {muted ? (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
+                      </svg>
+                    )}
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost btn-sm text-xs px-2 shrink-0"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-chip text-sm font-medium text-content transition-all active:scale-90 hover:bg-hover"
                     onClick={() => commitVolume((volume ?? 50) - 5)}
                     aria-label="减小音量"
                   >
-                    -
+                    −
                   </button>
                   <input
                     type="range"
@@ -643,71 +761,60 @@ export function CastButton({
                     step={1}
                     value={volume ?? 50}
                     onChange={(e) => commitVolume(Number(e.target.value))}
-                    className="flex-1 accent-accent cursor-pointer"
+                    className="flex-1 h-2 accent-accent cursor-pointer"
                     aria-label="电视音量"
                   />
                   <button
                     type="button"
-                    className="btn-ghost btn-sm text-xs px-2 shrink-0"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-chip text-sm font-medium text-content transition-all active:scale-90 hover:bg-hover"
                     onClick={() => commitVolume((volume ?? 50) + 5)}
                     aria-label="增大音量"
                   >
                     +
                   </button>
-                  <span className="w-7 text-right text-[11px] text-faint tabular-nums">
-                    {volume !== null ? volume : '--'}
+                  <span className="w-8 text-right text-xs text-muted tabular-nums">
+                    {volume !== null ? `${volume}%` : '--'}
                   </span>
                 </div>
               )}
-
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-line/60">
-                <p className="text-[11px] leading-relaxed text-faint">
-                  {active.mode === 'relay'
-                    ? '手机中转中，卡顿或断开可试切「电视直连」。'
-                    : '电视直连云端中，手机可锁屏，不走手机流量。'}
-                </p>
-                <button
-                  type="button"
-                  disabled={switchingMode || seeking}
-                  className="btn-ghost btn-sm text-xs shrink-0"
-                  onClick={() => { void handleSwitchMode(); }}
-                >
-                  {switchingMode
-                    ? '切换中…'
-                    : active.mode === 'relay'
-                      ? '切到直连'
-                      : '切到中转'}
-                </button>
-              </div>
             </div>
 
-            <button
-              type="button"
-              className="btn-primary w-full text-sm"
-              onClick={() => { void handleStop(); }}
-            >
-              停止投屏
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn-ghost flex-1 text-sm py-2.5"
+                onClick={handleClose}
+              >
+                收起面板
+              </button>
+              <button
+                type="button"
+                className="btn flex-1 text-sm py-2.5 bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25"
+                onClick={() => { void handleStop(); }}
+              >
+                结束投屏
+              </button>
+            </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5 animate-cast-fade-in">
             {error && (
               <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2.5 text-xs leading-relaxed text-danger">
                 {error}
               </div>
             )}
 
-            {/* 传输模式选择 */}
-            <div className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2">
-              <span className="text-xs text-muted">传输方式</span>
-              <div className="flex items-center gap-1">
+            {/* 传输模式分段选择器（默认电视直连） */}
+            <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2">
+              <span className="text-xs font-medium text-muted">传输模式</span>
+              <div className="flex items-center gap-1 rounded-lg bg-chip p-0.5 border border-line/60">
                 <button
                   type="button"
                   className={cn(
-                    'rounded px-2.5 py-1 text-xs transition-colors',
-                    preferredMode === 'direct'
-                      ? 'bg-accent text-white'
-                      : 'text-muted hover:bg-hover'
+                    'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                    preferredMode !== 'relay'
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'text-muted hover:text-content'
                   )}
                   onClick={() => handleSelectMode('direct')}
                 >
@@ -716,10 +823,10 @@ export function CastButton({
                 <button
                   type="button"
                   className={cn(
-                    'rounded px-2.5 py-1 text-xs transition-colors',
-                    preferredMode !== 'direct'
-                      ? 'bg-accent text-white'
-                      : 'text-muted hover:bg-hover'
+                    'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                    preferredMode === 'relay'
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'text-muted hover:text-content'
                   )}
                   onClick={() => handleSelectMode('relay')}
                 >
@@ -730,15 +837,35 @@ export function CastButton({
 
             {phase === 'loading' && devices.length === 0 && (
               <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-                <Spinner size="md" />
-                <p className="text-sm text-muted">正在搜索同一 Wi-Fi 下的电视…</p>
-                <p className="text-xs text-faint">约需 2-3 秒</p>
+                <div className="relative flex h-14 w-14 items-center justify-center">
+                  <span className="cast-radar-ring absolute inset-0 rounded-full border-2 border-accent/60" />
+                  <span
+                    className="cast-radar-ring absolute inset-0 rounded-full border-2 border-accent/40"
+                    style={{ animationDelay: '0.6s' }}
+                  />
+                  <span className="relative flex h-10 w-10 items-center justify-center rounded-full bg-accent/15">
+                    <Icon name="cast" className="h-5 w-5 text-accent" />
+                  </span>
+                </div>
+                <p className="text-sm font-medium text-content">正在搜索同一 Wi-Fi 下的电视…</p>
+                <p className="text-xs text-faint">约需 2–3 秒</p>
               </div>
             )}
 
             {devices.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="px-1 text-xs text-faint">选择要投屏的电视</p>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-xs text-faint">选择要投屏的电视</span>
+                  <button
+                    type="button"
+                    disabled={phase === 'starting'}
+                    className="inline-flex items-center gap-1 text-xs text-accent hover:underline disabled:opacity-40"
+                    onClick={() => { void startDiscover(); }}
+                  >
+                    <Icon name="refresh" className="h-3.5 w-3.5" />
+                    刷新
+                  </button>
+                </div>
                 {devices.map((device) => {
                   const starting = phase === 'starting' && startingId === device.id;
                   const disabled = phase === 'starting';
@@ -747,30 +874,37 @@ export function CastButton({
                       key={device.id}
                       type="button"
                       disabled={disabled}
-                      className="flex w-full items-center gap-3 rounded-lg border border-line bg-surface px-3 py-3 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex w-full items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-3.5 text-left transition-all duration-150 active:scale-[0.98] hover:border-accent/50 hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
                       onClick={() => { void handleCast(device); }}
                     >
-                      <Icon name="cast" className="h-5 w-5 shrink-0 text-muted" />
-                      <span className="min-w-0 flex-1 truncate text-sm text-content">{device.name}</span>
-                      {starting && <Spinner size="sm" />}
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-chip">
+                        <Icon name="cast" className="h-4 w-4 text-accent" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-content">{device.name}</span>
+                      {starting ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <span className="text-xs text-faint">点击投屏</span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             )}
 
-            {(phase === 'idle' || (phase === 'ready' && devices.length === 0)) && error && (
-              <button type="button" className="btn-ghost w-full text-sm" onClick={() => { void startDiscover(); }}>
-                重新搜索
+            {phase !== 'loading' && devices.length === 0 && (
+              <button type="button" className="btn-ghost w-full text-sm py-2.5" onClick={() => { void startDiscover(); }}>
+                <Icon name="refresh" className="w-4 h-4" />
+                重新搜索电视
               </button>
             )}
 
             {phase === 'starting' && (
-              <p className="text-center text-xs text-faint">正在连接电视并开始播放…</p>
+              <p className="text-center text-xs text-accent animate-pulse">正在连接电视并开始播放…</p>
             )}
 
             <p className="pt-1 text-[11px] leading-relaxed text-faint">
-              需与电视连接同一 Wi-Fi。「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切回「手机中转」即可。
+              默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。投屏中切换剧集会自动续投到同一台电视。
             </p>
           </div>
         )}

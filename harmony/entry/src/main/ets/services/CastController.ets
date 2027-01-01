@@ -108,7 +108,8 @@ export class CastController {
     let tvUrl = url;
     let usedRelay = false;
 
-    if (mode !== 'direct') {
+    // 默认「电视直连」（mode === 'direct' 或 'auto'），仅在显式选择 'relay' 时走手机本地中转
+    if (mode === 'relay') {
       try {
         const ip = await getLocalIpv4();
         if (ip.length === 0) {
@@ -119,11 +120,7 @@ export class CastController {
         usedRelay = true;
       } catch (err) {
         await this.relay.stop();
-        if (mode === 'relay') {
-          throw new Error('本地中转启动失败：' + errorMessage(err));
-        }
-        usedRelay = false;
-        tvUrl = url;
+        throw new Error('本地中转启动失败：' + errorMessage(err));
       }
     }
 
