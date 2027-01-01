@@ -14,6 +14,8 @@ struct Index {
   private controller: webview.WebviewController = new webview.WebviewController();
   private castController: CastController = new CastController();
   private bridge: CastBridge = new CastBridge();
+  /** 每次冷启动附带时间戳参数加载首页，绕过反代/CDN 对 Next.js 静态首页的长缓存 */
+  private launchToken: number = Date.now();
 
   private abilityContext(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -207,7 +209,7 @@ struct Index {
       } else if (this.serverUrl.length === 0) {
         this.SettingsView()
       } else {
-        Web({ src: this.serverUrl, controller: this.controller })
+        Web({ src: this.serverUrl + '/?_t=' + this.launchToken, controller: this.controller })
           .javaScriptAccess(true)
           .domStorageAccess(true)
           .fileAccess(false)

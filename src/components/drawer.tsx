@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
 
@@ -202,9 +203,9 @@ export function Drawer({
     }, EXIT_MS);
   };
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     // 非模态时容器只用于定位：pointer-events-none 让抽屉以外的点击穿透到页面
     <div className={cn('fixed inset-0 z-50', !modal && 'pointer-events-none')}>
       {modal && (
@@ -277,6 +278,7 @@ export function Drawer({
         </div>
         {footer && <div className="shrink-0 border-t border-line bg-surface-raised px-4 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
