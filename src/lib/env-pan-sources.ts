@@ -12,7 +12,14 @@ export function getEnvPanSources(): PanSearchSource[] {
   const raw = process.env.DEFAULT_PAN_SOURCES;
   if (!raw || !raw.trim()) return [];
 
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
+  // Docker env_file 不会剥离外层单/双引号，这里宽容剥离一次
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
   const seen = new Set<string>();
   const list: PanSearchSource[] = [];
 
