@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome, PanAccountConfig, PanProvider, PanSearchSource, PanSharedSummary } from './types';
 import { normalizeDoubanCategories, type DoubanCategory } from './douban-categories';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
@@ -309,6 +309,20 @@ interface AppState extends AppSettings {
   /** 清除全部跳过片段（设置面板的「清除全部」入口） */
   clearAllSkipMarks: () => void;
   markEnvSubsSeen: (urls: string[]) => void;
+  /** 网盘聚合搜索源（PanSou 等） */
+  panSearchSources: PanSearchSource[];
+  /** 已见过并自动导入过的默认盘搜源 URL（用户手动删除后不再重复塞回） */
+  envPanSourcesSeen: string[];
+  /** 服务端全站共享网盘状态摘要（仅内存态，每次 /api/status 同步，不落 localStorage） */
+  panSharedStatus: Partial<Record<PanProvider, PanSharedSummary>>;
+  /** 网盘账号配置（仅存本地，按次经 X-Pan-Cookie 请求头透传） */
+  panAccounts: Partial<Record<PanProvider, PanAccountConfig>>;
+  addPanSearchSource: (name: string, url: string) => void;
+  removePanSearchSource: (key: string) => void;
+  togglePanSearchSource: (key: string) => void;
+  setPanAccount: (provider: PanProvider, patch: Partial<PanAccountConfig>) => void;
+  applyDefaultPanSources: (list: PanSearchSource[]) => void;
+  setPanSharedStatus: (summary: Partial<Record<PanProvider, PanSharedSummary>>) => void;
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
@@ -369,6 +383,78 @@ export const useAppStore = create<AppState>()(
       imageProxyMode: 'direct',
       imageProxyModeTouched: false,
       customImageProxy: '',
+      panSearchSources: [],
+      envPanSourcesSeen: [],
+      panSharedStatus: {},
+      panAccounts: {},
+
+      addPanSearchSource: (name, url) => {
+        const cleaned = url.trim().replace(/\/+$/, '');
+        if (!cleaned) return;
+        const list = get().panSearchSources;
+        if (list.some((s) => s.url.replace(/\/+$/, '') === cleaned)) return;
+        let idx = 0;
+        const used = new Set(list.map((s) => s.key));
+        while (used.has(`pan_${idx}`)) idx++;
+        const entry: PanSearchSource = {
+          key: `pan_${idx}`,
+          name: name.trim() || cleaned,
+          url: cleaned,
+          adapter: 'pansou',
+          enabled: true,
+        };
+        set({ panSearchSources: [...list, entry] });
+      },
+
+      removePanSearchSource: (key) => {
+        set({ panSearchSources: get().panSearchSources.filter((s) => s.key !== key) });
+      },
+
+      togglePanSearchSource: (key) => {
+        set({
+          panSearchSources: get().panSearchSources.map((s) =>
+            s.key === key ? { ...s, enabled: !s.enabled } : s
+          ),
+        });
+      },
+
+      setPanAccount: (provider, patch) => {
+        const prev = get().panAccounts[provider] ?? { provider, cookie: '', tempDirName: 'LibreTV_Temp', maxTempFiles: 10 };
+        set({
+          panAccounts: {
+            ...get().panAccounts,
+            [provider]: { ...prev, ...patch, provider },
+          },
+        });
+      },
+
+      applyDefaultPanSources: (list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const seen = new Set(get().envPanSourcesSeen);
+        const existing = get().panSearchSources;
+        const existingUrls = new Set(existing.map((s) => s.url.replace(/\/+$/, '')));
+        const nextSources = [...existing];
+        const nextSeen = [...get().envPanSourcesSeen];
+        let changed = false;
+        for (const item of list) {
+          const cleaned = item.url.trim().replace(/\/+$/, '');
+          if (!cleaned || seen.has(cleaned)) continue;
+          seen.add(cleaned);
+          nextSeen.push(cleaned);
+          changed = true;
+          if (!existingUrls.has(cleaned)) {
+            existingUrls.add(cleaned);
+            nextSources.push({ ...item, url: cleaned });
+          }
+        }
+        if (changed) {
+          set({ panSearchSources: nextSources, envPanSourcesSeen: nextSeen });
+        }
+      },
+
+      setPanSharedStatus: (summary) => {
+        set({ panSharedStatus: summary || {} });
+      },
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
@@ -879,8 +965,9 @@ export const useAppStore = create<AppState>()(
       // v8：订阅新增 refreshDays / failStreak——两者都缺省即「纯手动 + 无失败记录」，
       //     与旧行为完全一致，因此无需改写存量数据，仅借版本号让 migrate 跑一遍。
       // v9：首页推荐新增自定义栏目列表；老快照补空数组，继续使用内置分类。
+      // v10：新增网盘 4K 搜索源与本地账号配置（Cookie 仅存本机，按请求头透传）。
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
-      version: 9,
+      version: 10,
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
@@ -938,6 +1025,9 @@ export const useAppStore = create<AppState>()(
         if (version < 9) {
           state.doubanCategories = normalizeDoubanCategories(state.doubanCategories);
         }
+        if (!Array.isArray(state.panSearchSources)) state.panSearchSources = [];
+        if (!Array.isArray(state.envPanSourcesSeen)) state.envPanSourcesSeen = [];
+        if (!state.panAccounts || typeof state.panAccounts !== 'object') state.panAccounts = {};
         return state as AppState;
       },
       // envSources 由服务端每次下发，不进 localStorage；
@@ -969,6 +1059,9 @@ export const useAppStore = create<AppState>()(
         imageProxyMode: s.imageProxyMode,
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
+        panSearchSources: s.panSearchSources,
+        envPanSourcesSeen: s.envPanSourcesSeen,
+        panAccounts: s.panAccounts,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），
       // 一旦首屏渲染依赖持久化状态就会与 SSR 输出不一致。

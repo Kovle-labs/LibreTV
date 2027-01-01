@@ -52,7 +52,18 @@ for (const [network, prefix, type] of [
   BLOCKED_NETWORKS.addSubnet(network, prefix, type);
 }
 
+const FAKE_IP_NETWORKS = new BlockList();
+FAKE_IP_NETWORKS.addSubnet('198.18.0.0', 15, 'ipv4'); // Clash / Surge TUN Fake-IP (RFC 2544)
+FAKE_IP_NETWORKS.addSubnet('2001:2::', 48, 'ipv6');   // RFC 5180 / Clash IPv6 Fake-IP
+
+function isFakeIP(ip: string): boolean {
+  return ip.includes(':')
+    ? FAKE_IP_NETWORKS.check(ip, 'ipv6')
+    : FAKE_IP_NETWORKS.check(ip, 'ipv4');
+}
+
 function isBlockedIP(ip: string): boolean {
+  const allowFakeIp = process.env.SSRF_ALLOW_FAKE_IP === '1';
   if (ip.includes(':')) {
     // 全写 / 带前导零的 IPv6 先经 URL 归一化，再尝试还原 IPv4-mapped 形式
     let normalized = ip;
@@ -60,9 +71,14 @@ function isBlockedIP(ip: string): boolean {
       normalized = stripBrackets(new URL(`http://[${ip}]/`).hostname);
     } catch { /* 非法 IPv6 仍交给 BlockList 判断 */ }
     const mapped = toIPv4(normalized);
-    if (mapped) return BLOCKED_NETWORKS.check(mapped, 'ipv4');
+    if (mapped) {
+      if (allowFakeIp && isFakeIP(mapped)) return false;
+      return BLOCKED_NETWORKS.check(mapped, 'ipv4');
+    }
+    if (allowFakeIp && isFakeIP(normalized)) return false;
     return BLOCKED_NETWORKS.check(normalized, 'ipv6');
   }
+  if (allowFakeIp && isFakeIP(ip)) return false;
   return BLOCKED_NETWORKS.check(ip, 'ipv4');
 }
 

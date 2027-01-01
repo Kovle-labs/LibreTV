@@ -53,6 +53,7 @@ function HomeContent() {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
+  const panSearchSources = useAppStore((s) => s.panSearchSources);
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
@@ -68,6 +69,7 @@ function HomeContent() {
   const sourceName = (key: string) =>
     customAPIs.find((a) => a.key === key)?.name ??
     envSources.find((a) => a.key === key)?.name ??
+    panSearchSources.find((p) => p.key === key)?.name ??
     key;
 
   /**
@@ -88,10 +90,18 @@ function HomeContent() {
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
   }, [customAPIs, envSources, selectedKeys, subscriptions]);
+  const enabledPanSources = useMemo(
+    () => panSearchSources.filter((s) => s.enabled && validateSourceUrl(s.url)),
+    [panSearchSources]
+  );
   // 源地址 / 订阅启停 / 勾选集合变化时缓存必须失效；健康度变化不进 key。
   const querySourceSignature = useMemo(
-    () => querySources.map((s) => `${s.key}:${s.url}`).join('|'),
-    [querySources]
+    () =>
+      [
+        ...querySources.map((s) => `${s.key}:${s.url}`),
+        ...enabledPanSources.map((s) => `pan:${s.key}:${s.url}`),
+      ].join('|'),
+    [querySources, enabledPanSources]
   );
   const disabledSources = useMemo(
     () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
@@ -116,12 +126,15 @@ function HomeContent() {
       const sources = querySources.filter(
         (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
       );
-      if (sources.length === 0) return { list: [], failures: [] };
+      if (sources.length === 0 && enabledPanSources.length === 0) return { list: [], failures: [] };
       return api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
         signal,
+        panSources: enabledPanSources,
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
           setStreamedOutcomes((prev) => [...prev, outcome]);
+          // 仅对 CMS 源记录自动停用健康度，盘搜源不影响
+          if (enabledPanSources.some((p) => p.key === outcome.sourceKey)) return;
           for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
             toast(
               ev.permanent
@@ -133,7 +146,7 @@ function HomeContent() {
         },
       });
     },
-    enabled: Boolean(urlQuery) && querySources.length > 0,
+    enabled: Boolean(urlQuery) && (querySources.length > 0 || enabledPanSources.length > 0),
     // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）
     staleTime: 300_000,
   });
@@ -148,8 +161,8 @@ function HomeContent() {
       inputRef.current?.focus();
       return;
     }
-    if (querySources.length === 0) {
-      toast('请先在设置中添加并勾选点播源', 'warning');
+    if (querySources.length === 0 && enabledPanSources.length === 0) {
+      toast('请先在设置中添加并勾选点播源或网盘搜索源', 'warning');
       return;
     }
     router.push(`/?s=${encodeURIComponent(query)}`, { scroll: false });

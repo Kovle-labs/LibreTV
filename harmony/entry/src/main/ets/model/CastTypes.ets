@@ -25,6 +25,7 @@ export interface CastPlayParams {
   contentType?: string;
   protocolInfo?: string;
   mode?: string;
+  headers?: Record<string, string>;
   seconds?: number;
   volume?: number;
   muted?: boolean;

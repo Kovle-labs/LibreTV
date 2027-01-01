@@ -70,6 +70,9 @@ function savePreferredMode(mode: CastPlayMode): void {
 export function CastButton({
   url,
   title,
+  disableRelay = false,
+  directHeaders,
+  directFilename,
   getCurrentTime,
   getDuration,
   onCastStart,
@@ -79,6 +82,12 @@ export function CastButton({
 }: {
   url: string;
   title: string;
+  /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），改走手机局域网中继或直连 */
+  disableRelay?: boolean;
+  /** 网盘原画直链所需请求头（存在时由手机端 LocalRelay 局域网中继给电视，0 云流量） */
+  directHeaders?: Record<string, string>;
+  /** 网盘文件名（用于推断 MKV/MP4 MIME 与 DLNA protocolInfo） */
+  directFilename?: string;
   /** 获取本机播放器当前秒数：起投时从该位置开始 */
   getCurrentTime?: () => number;
   /** 获取本机播放器总时长：TS 转封装流无总时长时兜底展示与拖动上限 */
@@ -341,6 +350,10 @@ export function CastButton({
   };
 
   const handleSelectMode = (next: CastPlayMode) => {
+    if (disableRelay && next === 'relay') {
+      toast('网盘 4K 源已禁用云端中继，保护服务器带宽', 'info');
+      return;
+    }
     setPreferredMode(next);
     savePreferredMode(next);
   };
@@ -357,11 +370,32 @@ export function CastButton({
       try {
         const currentSec = Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
         const durationSec = Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
-        const prepared = await prepareCast(url, title, abort.signal);
+
+        // 网盘 4K 源绝不经过云服务器 /api/cast 中继：
+        // 若携带 directHeaders（夸克/UC/115 原画直链），交由手机端局域网 LocalRelay 补 Header 推给电视（0 云流量）
+        const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
+        const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : disableRelay ? 'direct' : preferredMode;
+        const lowerName = (directFilename || url).toLowerCase();
+        const panContentType = lowerName.endsWith('.mkv')
+          ? 'video/x-matroska'
+          : lowerName.endsWith('.ts') || lowerName.endsWith('.m2ts')
+            ? 'video/mp2t'
+            : lowerName.includes('.m3u8')
+              ? 'application/vnd.apple.mpegurl'
+              : 'video/mp4';
+        const prepared = disableRelay
+          ? {
+              castUrl: url,
+              format: 'mp4' as const,
+              contentType: panContentType,
+              protocolInfo: `http-get:*:${panContentType}:*`,
+              expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+            }
+          : await prepareCast(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
 
         // TS 转封装流：直接带 start=<秒> 让云端 ffmpeg 从当前播放进度起流
-        const startOffset = prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
+        const startOffset = !disableRelay && prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
         const playUrl =
           startOffset > 0 ? withCastStartOffset(prepared.castUrl, startOffset) : prepared.castUrl;
 
@@ -371,7 +405,8 @@ export function CastButton({
           title,
           contentType: prepared.contentType,
           protocolInfo: prepared.protocolInfo,
-          mode: preferredMode,
+          mode: effectiveMode,
+          headers: hasPanHeaders ? directHeaders : undefined,
         });
         // playCast 期间用户已换集/卸载/取消：原生可能已开始投屏，主动补发一次 stop
         if (seq !== playSeqRef.current) {
@@ -417,7 +452,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, preferredMode, toast]
+    [url, title, preferredMode, disableRelay, directHeaders, directFilename, toast]
   );
 
   const handleTogglePause = useCallback(async () => {

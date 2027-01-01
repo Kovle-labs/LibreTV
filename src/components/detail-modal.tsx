@@ -55,19 +55,51 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
       setError('');
       return;
     }
-    const source = resolveSource(store, item.sourceKey, {
-      url: item.sourceUrl,
-      name: item.sourceName,
-    });
-    if (!source) {
-      setError('点播源配置不存在（可能已被删除），请在设置中重新添加');
-      return;
-    }
     setLoading(true);
     setError('');
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+
+    if (item.pan) {
+      const cookie = store.panAccounts[item.pan.provider]?.cookie || '';
+      const hasShared = Boolean(store.panSharedStatus[item.pan.provider]?.configured);
+      if (!cookie && !hasShared) {
+        setLoading(false);
+        setError('请先在「设置 → 源管理 → 网盘源 (4K)」中扫码登录或填写夸克网盘 Cookie');
+        return;
+      }
+      api
+        .panDetail(
+          {
+            provider: item.pan.provider,
+            shareUrl: item.pan.shareUrl,
+            sharePwd: item.pan.sharePwd,
+            sourceKey: item.sourceKey,
+            sourceName: item.sourceName,
+            title: item.name,
+          },
+          cookie,
+          controller.signal
+        )
+        .then((d) => setDetail(d))
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setError(err instanceof Error ? err.message : '解析网盘资源失败');
+        })
+        .finally(() => setLoading(false));
+      return () => controller.abort();
+    }
+
+    const source = resolveSource(store, item.sourceKey, {
+      url: item.sourceUrl,
+      name: item.sourceName,
+    });
+    if (!source) {
+      setLoading(false);
+      setError('点播源配置不存在（可能已被删除），请在设置中重新添加');
+      return;
+    }
     api
       .detail(item.vodId, source, controller.signal)
       .then((d) => setDetail(d))
@@ -97,7 +129,9 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const info = detail?.videoInfo;
 
   const play = (index: number) => {
-    if (!detail || !detail.episodes[index]) return;
+    if (!detail) return;
+    const hasEpisode = Boolean(detail.episodes[index] || detail.episodeItems?.[index]?.panFile);
+    if (!hasEpisode) return;
     addSearchHistory(item.name).catch(() => {});
     router.push(
       buildWatchUrl({
@@ -106,6 +140,9 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
         index,
         title: item.name,
         sourceUrl: item.sourceUrl,
+        panProvider: item.pan?.provider,
+        panShare: item.pan?.shareUrl,
+        panPwd: item.pan?.sharePwd,
       })
     );
   };

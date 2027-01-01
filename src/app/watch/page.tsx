@@ -42,7 +42,9 @@ import {
   db,
 } from '@/lib/db';
 import { cn, formatTime } from '@/lib/utils';
+import { copyToClipboard } from '@/lib/clipboard';
 import { episodeTooltip, getEpisodeLabels, hasLongEpisodeLabels } from '@/lib/episode-labels';
+import type { PanProvider } from '@/lib/types';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -69,6 +71,14 @@ function WatchContent() {
   const directUrl = searchParams.get('url') || '';
   const titleParam = searchParams.get('title') || '';
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
+  const panProvider = (searchParams.get('panProvider') || '') as PanProvider | '';
+  const panShare = searchParams.get('panShare') || '';
+  const panPwd = searchParams.get('panPwd') || '';
+  const isPanMode = Boolean(panProvider && panShare);
+  const panAccount = panProvider ? store.panAccounts[panProvider] : undefined;
+  const panCookie = panAccount?.cookie || '';
+  const hasPanShared = Boolean(panProvider && store.panSharedStatus[panProvider]?.configured);
+  const hasPanAuth = Boolean(panCookie || hasPanShared);
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
@@ -112,35 +122,87 @@ function WatchContent() {
     detail: searchParams.get('detail') || undefined,
   });
 
-  // 详情查询：无 id（纯直连链接分享）时跳过
+  // 详情查询：网盘模式走 /api/pan/detail，CMS 模式走 /api/detail
   const detailQuery = useQuery({
-    queryKey: ['detail', sourceKey, vodId, source?.url],
-    queryFn: ({ signal }) => api.detail(vodId, source!, signal),
-    enabled: Boolean(source && vodId && verified),
+    queryKey: isPanMode
+      ? ['pan-detail', panProvider, panShare, panPwd, hasPanAuth]
+      : ['detail', sourceKey, vodId, source?.url],
+    queryFn: ({ signal }) => {
+      if (isPanMode && panProvider) {
+        return api.panDetail(
+          {
+            provider: panProvider,
+            shareUrl: panShare,
+            sharePwd: panPwd || undefined,
+            sourceKey: sourceKey || `pan_${panProvider}`,
+            sourceName: '夸克网盘',
+            title: titleParam || undefined,
+          },
+          panCookie,
+          signal
+        );
+      }
+      return api.detail(vodId, source!, signal);
+    },
+    enabled: isPanMode ? Boolean(verified && hasPanAuth) : Boolean(source && vodId && verified),
     staleTime: 5 * 60_000,
   });
 
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
+  const episodeItems = useMemo(() => detailQuery.data?.episodeItems ?? [], [detailQuery.data]);
   const episodeLabels = useMemo(
-    () => getEpisodeLabels(episodes, detailQuery.data?.episodeItems),
-    [episodes, detailQuery.data?.episodeItems]
+    () => getEpisodeLabels(episodes, episodeItems),
+    [episodes, episodeItems]
   );
   const longEpisodeLabels = useMemo(() => hasLongEpisodeLabels(episodeLabels), [episodeLabels]);
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
-
-  // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
-  const currentUrl = useMemo(() => {
-    if (episodes.length > 0) {
-      const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
-      return episodes[idx] || directUrl;
-    }
-    return directUrl;
-  }, [episodes, indexParam, directUrl]);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+
+  const currentPanFile = isPanMode ? episodeItems[currentIndex]?.panFile : undefined;
+
+  // 网盘分集换流：仅控制面转存并换取直链/HLS，视频流绝不经过公网服务器
+  const panPlayQuery = useQuery({
+    queryKey: [
+      'pan-play',
+      currentPanFile?.provider,
+      currentPanFile?.pwdId,
+      currentPanFile?.fid,
+      hasPanAuth,
+      panAccount?.webProxyEnabled !== false,
+    ],
+    queryFn: ({ signal }) =>
+      api.panPlay(
+        {
+          panFile: currentPanFile!,
+          tempDirName: panAccount?.tempDirName,
+          maxTempFiles: panAccount?.maxTempFiles,
+          withWebProxy: panAccount?.webProxyEnabled !== false,
+        },
+        panCookie,
+        signal
+      ),
+    enabled: Boolean(isPanMode && currentPanFile && hasPanAuth && verified),
+    staleTime: 30 * 60_000,
+    retry: 1,
+  });
+
+  const panStream = panPlayQuery.data;
+
+  // 当前播放地址：网盘模式在开启 Web 代理时走带会话 Cookie 的 /api/pan/stream；关闭时仅外部播放器（0 云流量）
+  const currentUrl = useMemo(() => {
+    if (isPanMode) {
+      return panAccount?.webProxyEnabled !== false ? panStream?.proxyHlsUrl || '' : '';
+    }
+    if (episodes.length > 0) {
+      const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
+      return episodes[idx] || directUrl;
+    }
+    return directUrl;
+  }, [isPanMode, panAccount?.webProxyEnabled, panStream, episodes, indexParam, directUrl]);
 
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
@@ -278,7 +340,7 @@ function WatchContent() {
     );
   }
 
-  if (!source) {
+  if (!source && !isPanMode) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
         <div className="text-center max-w-md">
@@ -292,6 +354,23 @@ function WatchContent() {
     );
   }
 
+  const downloadPanM3u = () => {
+    if (!panStream) return;
+    const ua = panStream.headers['User-Agent'] || '';
+    const ref = panStream.headers.Referer || '';
+    const lines = ['#EXTM3U', `#EXTINF:-1,${panStream.filename || videoTitle}`];
+    if (ua) lines.push(`#EXTVLCOPT:http-user-agent=${ua}`);
+    if (ref) lines.push(`#EXTVLCOPT:http-referrer=${ref}`);
+    lines.push(panStream.directUrl);
+    const blob = new Blob([lines.join('\n') + '\n'], { type: 'audio/x-mpegurl;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(panStream.filename || videoTitle).replace(/[\\/:*?"<>|]/g, '_')}.m3u`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('已导出 .m3u，可用 IINA / PotPlayer / VLC 直接打开', 'success');
+  };
+
   return (
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
@@ -301,7 +380,7 @@ function WatchContent() {
           <div className="min-w-0">
             <h1 className="text-sm font-medium text-content truncate">{videoTitle}</h1>
             <p className="text-xs text-faint truncate">
-              {source.name}
+              {isPanMode ? '夸克网盘 4K' : source?.name}
               {episodes.length > 0 &&
                 (episodeLabels[currentIndex] && episodeLabels[currentIndex] !== String(currentIndex + 1)
                   ? ` · ${episodeLabels[currentIndex]}（${currentIndex + 1}/${episodes.length}）`
@@ -310,8 +389,11 @@ function WatchContent() {
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
             <CastButton
-              url={currentUrl}
+              url={isPanMode ? (panStream?.directUrl || currentUrl) : currentUrl}
               title={videoTitle}
+              disableRelay={isPanMode}
+              directHeaders={isPanMode ? panStream?.headers : undefined}
+              directFilename={isPanMode ? panStream?.filename : undefined}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}
               onCastStart={() => playerApiRef.current?.pause()}
@@ -384,17 +466,86 @@ function WatchContent() {
                   }}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center">
-                  {detailQuery.isLoading ? (
-                    <Spinner size="lg" />
+                <div className="w-full h-full flex items-center justify-center p-4 text-center">
+                  {detailQuery.isLoading || panPlayQuery.isLoading ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <Spinner size="lg" />
+                      {isPanMode && <p className="text-xs text-faint">正在转存并换取夸克 4K 播放流…</p>}
+                    </div>
+                  ) : isPanMode && !hasPanAuth ? (
+                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」扫码登录或填写夸克网盘 Cookie</p>
+                  ) : isPanMode && panStream ? (
+                    <div className="space-y-3 max-w-md">
+                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链（无在线转码流）</p>
+                      <p className="text-xs text-faint">
+                        为避免消耗云服务器带宽与浏览器 MKV/杜比兼容问题，请使用本地播放器直接播原画：
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <a href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-primary btn-sm">
+                          IINA 打开
+                        </a>
+                        <a href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-ghost btn-sm">
+                          Infuse 打开
+                        </a>
+                        <a href={`potplayer://${panStream.directUrl}`} className="btn-ghost btn-sm">
+                          PotPlayer
+                        </a>
+                        <button type="button" className="btn-ghost btn-sm" onClick={downloadPanM3u}>
+                          下载 .m3u
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <p className="text-faint text-sm">
-                      {detailQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}
+                      {panPlayQuery.error instanceof Error
+                        ? panPlayQuery.error.message
+                        : detailQuery.isError
+                          ? (detailQuery.error instanceof Error ? detailQuery.error.message : '视频加载失败，请尝试其他资源')
+                          : '无可用播放地址'}
                     </p>
                   )}
                 </div>
               )}
             </div>
+
+            {isPanMode && panStream && (
+              <div className="mt-3 rounded-lg border border-line bg-surface-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <span className="text-emerald-400 font-medium mr-2">夸克 4K · 零云流量</span>
+                  <span className="text-muted truncate">{panStream.filename}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <a
+                    href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`}
+                    className="btn-ghost btn-sm text-xs"
+                  >
+                    IINA
+                  </a>
+                  <a
+                    href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`}
+                    className="btn-ghost btn-sm text-xs"
+                  >
+                    Infuse
+                  </a>
+                  <a href={`potplayer://${panStream.directUrl}`} className="btn-ghost btn-sm text-xs">
+                    PotPlayer
+                  </a>
+                  <button type="button" className="btn-ghost btn-sm text-xs" onClick={downloadPanM3u}>
+                    导出 .m3u
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm text-xs"
+                    onClick={async () => {
+                      const ok = await copyToClipboard(panStream.directUrl);
+                      toast(ok ? '原画直链已复制' : '复制失败', ok ? 'success' : 'error');
+                    }}
+                  >
+                    复制原画直链
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* 操作栏 */}
             <div className="flex flex-wrap items-center gap-2 mt-3">
