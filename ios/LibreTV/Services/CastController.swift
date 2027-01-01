@@ -4,6 +4,7 @@ import Foundation
 final class CastController: ObservableObject {
     private var devices: [String: CastDevice] = [:]
     private var activeDevice: CastDevice?
+    private let localProxy = LocalStreamProxy()
 
     func discover() async -> [CastDeviceSummary] {
         let list = await DlnaDiscovery.discover()
@@ -13,19 +14,52 @@ final class CastController: ObservableObject {
         }
     }
 
-    func play(deviceId: String, url: String, title: String, protocolInfo: String) async throws -> PlayResult {
+    func play(
+        deviceId: String,
+        url: String,
+        title: String,
+        contentType: String,
+        protocolInfo: String,
+        mode: String,
+        headers: [String: String]?
+    ) async throws -> PlayResult {
         guard let device = devices[deviceId] else {
             throw DlnaError.unsupported("电视不在设备列表中，请重新搜索")
         }
         if let prev = activeDevice, prev.id != device.id {
+            localProxy.stop()
             try? await DlnaClient.stop(device: prev)
+        } else if activeDevice != nil {
+            localProxy.stop()
         }
-        try await DlnaClient.play(device: device, url: url, title: title, protocolInfo: protocolInfo)
+
+        let customHeaders = headers ?? [:]
+        let needsLocalRelay = (mode == "relay") || !customHeaders.isEmpty
+        let tvUrl: String
+        if needsLocalRelay {
+            tvUrl = try await localProxy.start(
+                url: url,
+                contentType: contentType,
+                headers: customHeaders
+            )
+        } else {
+            tvUrl = url
+        }
+
+        do {
+            try await DlnaClient.play(device: device, url: tvUrl, title: title, protocolInfo: protocolInfo)
+        } catch {
+            if needsLocalRelay {
+                localProxy.stop()
+            }
+            throw error
+        }
         activeDevice = device
-        return PlayResult(mode: "direct")
+        return PlayResult(mode: needsLocalRelay ? "relay" : "direct")
     }
 
     func stop() async {
+        localProxy.stop()
         guard let device = activeDevice else { return }
         activeDevice = nil
         try? await DlnaClient.stop(device: device)

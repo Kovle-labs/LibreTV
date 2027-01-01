@@ -89,6 +89,7 @@ export class LocalRelay {
   private relayPath: string = '';
   private targetUrl: string = '';
   private contentType: string = '';
+  private customHeaders: Record<string, string> = {};
   private connections: Map<number, socket.TCPSocketConnection> = new Map<number, socket.TCPSocketConnection>();
   private requests: Map<number, http.HttpRequest> = new Map<number, http.HttpRequest>();
 
@@ -100,12 +101,24 @@ export class LocalRelay {
     return 'http://' + ip + ':' + this.port + this.relayPath;
   }
 
-  async start(url: string, contentType: string): Promise<void> {
+  async start(url: string, contentType: string, headers?: Record<string, string>): Promise<void> {
     await this.stop();
     this.targetUrl = url;
     this.contentType = contentType;
+    this.customHeaders = {};
+    if (headers !== undefined) {
+      const keys = Object.keys(headers);
+      for (let i = 0; i < keys.length; i++) {
+        this.customHeaders[keys[i]] = headers[keys[i]];
+      }
+    }
     this.pathId = Date.now().toString(36) + Math.floor(Math.random() * 0x7fffffff).toString(36);
-    const ext = contentType.indexOf('mp4') >= 0 ? '.mp4' : '.ts';
+    const lowerCt = contentType.toLowerCase();
+    const ext = lowerCt.indexOf('matroska') >= 0
+      ? '.mkv'
+      : lowerCt.indexOf('mp4') >= 0
+        ? '.mp4'
+        : '.ts';
     this.relayPath = '/r/' + this.pathId + ext;
 
     const server = socket.constructTCPSocketServerInstance();
@@ -130,6 +143,7 @@ export class LocalRelay {
     this.port = 0;
     this.pathId = '';
     this.relayPath = '';
+    this.customHeaders = {};
     const reqs: http.HttpRequest[] = Array.from(this.requests.values());
     this.requests.clear();
     for (let i = 0; i < reqs.length; i++) {
@@ -398,6 +412,10 @@ export class LocalRelay {
       });
 
       const headers: Record<string, string> = {};
+      const customKeys = Object.keys(this.customHeaders);
+      for (let i = 0; i < customKeys.length; i++) {
+        headers[customKeys[i]] = this.customHeaders[customKeys[i]];
+      }
       if (range.length > 0) {
         headers['Range'] = range;
       }
@@ -461,8 +479,14 @@ export class LocalRelay {
       activeRequest = request;
       this.requests.set(conn.clientId, request);
       try {
+        const headHeaders: Record<string, string> = {};
+        const headKeys = Object.keys(this.customHeaders);
+        for (let i = 0; i < headKeys.length; i++) {
+          headHeaders[headKeys[i]] = this.customHeaders[headKeys[i]];
+        }
         const res = await request.request(this.targetUrl, {
           method: http.RequestMethod.HEAD,
+          header: headHeaders,
           connectTimeout: 8000,
           readTimeout: 8000,
           usingCache: false,

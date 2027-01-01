@@ -71,6 +71,8 @@ export function CastButton({
   url,
   title,
   disableRelay = false,
+  directHeaders,
+  directFilename,
   getCurrentTime,
   getDuration,
   onCastStart,
@@ -80,8 +82,12 @@ export function CastButton({
 }: {
   url: string;
   title: string;
-  /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），强制直连 */
+  /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），改走手机局域网中继或直连 */
   disableRelay?: boolean;
+  /** 网盘原画直链所需请求头（存在时由手机端 LocalRelay 局域网中继给电视，0 云流量） */
+  directHeaders?: Record<string, string>;
+  /** 网盘文件名（用于推断 MKV/MP4 MIME 与 DLNA protocolInfo） */
+  directFilename?: string;
   /** 获取本机播放器当前秒数：起投时从该位置开始 */
   getCurrentTime?: () => number;
   /** 获取本机播放器总时长：TS 转封装流无总时长时兜底展示与拖动上限 */
@@ -365,16 +371,24 @@ export function CastButton({
         const currentSec = Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
         const durationSec = Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
 
-        // 网盘 4K 源绝不经过云服务器 /api/cast 中继，直接把流地址推给电视（零云流量）
-        const effectiveMode: CastPlayMode = disableRelay ? 'direct' : preferredMode;
+        // 网盘 4K 源绝不经过云服务器 /api/cast 中继：
+        // 若携带 directHeaders（夸克/UC/115 原画直链），交由手机端局域网 LocalRelay 补 Header 推给电视（0 云流量）
+        const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
+        const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : disableRelay ? 'direct' : preferredMode;
+        const lowerName = (directFilename || url).toLowerCase();
+        const panContentType = lowerName.endsWith('.mkv')
+          ? 'video/x-matroska'
+          : lowerName.endsWith('.ts') || lowerName.endsWith('.m2ts')
+            ? 'video/mp2t'
+            : lowerName.includes('.m3u8')
+              ? 'application/vnd.apple.mpegurl'
+              : 'video/mp4';
         const prepared = disableRelay
           ? {
               castUrl: url,
               format: 'mp4' as const,
-              contentType: url.includes('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp4',
-              protocolInfo: url.includes('.m3u8')
-                ? 'http-get:*:application/vnd.apple.mpegurl:*'
-                : 'http-get:*:video/mp4:*',
+              contentType: panContentType,
+              protocolInfo: `http-get:*:${panContentType}:*`,
               expiresAt: Date.now() + 2 * 60 * 60 * 1000,
             }
           : await prepareCast(url, title, abort.signal);
@@ -392,6 +406,7 @@ export function CastButton({
           contentType: prepared.contentType,
           protocolInfo: prepared.protocolInfo,
           mode: effectiveMode,
+          headers: hasPanHeaders ? directHeaders : undefined,
         });
         // playCast 期间用户已换集/卸载/取消：原生可能已开始投屏，主动补发一次 stop
         if (seq !== playSeqRef.current) {
@@ -437,7 +452,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, preferredMode, disableRelay, toast]
+    [url, title, preferredMode, disableRelay, directHeaders, directFilename, toast]
   );
 
   const handleTogglePause = useCallback(async () => {

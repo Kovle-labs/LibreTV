@@ -387,9 +387,11 @@ function WatchContent() {
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
             <CastButton
-              url={currentUrl}
+              url={isPanMode ? (panStream?.directUrl || currentUrl) : currentUrl}
               title={videoTitle}
               disableRelay={isPanMode}
+              directHeaders={isPanMode ? panStream?.headers : undefined}
+              directFilename={isPanMode ? panStream?.filename : undefined}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}
               onCastStart={() => playerApiRef.current?.pause()}

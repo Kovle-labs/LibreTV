@@ -48,6 +48,22 @@ export function disposeCastBridge(): void {
   }
 }
 
+function isAllowedPanCastUrl(url: string): boolean {
+  if (!url.startsWith('https://')) {
+    return false;
+  }
+  const rest = url.slice('https://'.length);
+  const slashIdx = rest.indexOf('/');
+  const hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  const colonIdx = hostPort.indexOf(':');
+  const host = (colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort).toLowerCase();
+  return host.endsWith('.quark.cn') ||
+    host.endsWith('.uc.cn') ||
+    host.endsWith('.115.com') ||
+    host.endsWith('.115cdn.net') ||
+    host.endsWith('.115cdn.com');
+}
+
 function respond(id: string, ok: boolean, payload: string): void {
   const web = webController;
   if (web === null) {
@@ -96,16 +112,19 @@ async function execute(req: BridgeRequest): Promise<string> {
       ? params.protocolInfo
       : 'http-get:*:video/mpeg:*';
     const mode = params.mode !== undefined ? params.mode : 'auto';
+    const headers = params.headers;
     if (deviceId.length === 0 || url.length === 0) {
       throw new Error('缺少投屏参数');
     }
-    // 只允许投屏桥传递云端签名投屏地址，避免网页通过 Bridge 把任意 URL 推给电视
+    // 仅允许云端签名投屏地址或可信网盘 CDN（夸克/UC/115），防止网页通过 Bridge 推送任意内网地址
     const isHttp = url.startsWith('http://') || url.startsWith('https://');
-    if (!isHttp || url.indexOf('/api/cast/stream?') < 0) {
+    const isCloudCast = url.indexOf('/api/cast/stream?') >= 0;
+    const isAllowedPanCdn = isAllowedPanCastUrl(url);
+    if (!isHttp || (!isCloudCast && !isAllowedPanCdn)) {
       throw new Error('无效的投屏地址');
     }
     const usedMode = await controller.play(
-      deviceId, url, title, contentType, protocolInfo, mode
+      deviceId, url, title, contentType, protocolInfo, mode, headers
     );
     const result: PlayResult = { mode: usedMode };
     return JSON.stringify(result);

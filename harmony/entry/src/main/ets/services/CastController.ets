@@ -90,7 +90,8 @@ export class CastController {
     title: string,
     contentType: string,
     protocolInfo: string,
-    mode: string
+    mode: string,
+    headers?: Record<string, string>
   ): Promise<string> {
     const device = this.devices.get(deviceId);
     if (device === undefined) {
@@ -107,15 +108,17 @@ export class CastController {
 
     let tvUrl = url;
     let usedRelay = false;
+    const hasCustomHeaders = headers !== undefined && Object.keys(headers).length > 0;
 
-    // 默认「电视直连」（mode === 'direct' 或 'auto'），仅在显式选择 'relay' 时走手机本地中转
-    if (mode === 'relay') {
+    // 默认「电视直连」（mode === 'direct' 或 'auto'），
+    // 显式选择 'relay' 或携带网盘自定义请求头（Cookie/UA/Referer）时走手机本地中转（0 云服务器流量）
+    if (mode === 'relay' || hasCustomHeaders) {
       try {
         const ip = await getLocalIpv4();
         if (ip.length === 0) {
           throw new Error('未获取到手机局域网 IP，请确认已连接 Wi-Fi');
         }
-        await this.relay.start(url, contentType);
+        await this.relay.start(url, contentType, headers);
         tvUrl = this.relay.getLocalUrl(ip);
         usedRelay = true;
       } catch (err) {

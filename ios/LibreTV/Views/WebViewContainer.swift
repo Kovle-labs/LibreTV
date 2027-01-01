@@ -197,14 +197,28 @@ struct WebViewContainer: UIViewRepresentable {
                         throw DlnaError.unsupported("缺少投屏参数")
                     }
                     let isHttp = url.hasPrefix("http://") || url.hasPrefix("https://")
-                    guard isHttp, url.contains("/api/cast/stream?") else {
+                    let isCloudCast = url.contains("/api/cast/stream?")
+                    let isAllowedPanCdn: Bool = {
+                        guard let host = URL(string: url)?.host?.lowercased(), url.hasPrefix("https://") else {
+                            return false
+                        }
+                        return host.hasSuffix(".quark.cn")
+                            || host.hasSuffix(".uc.cn")
+                            || host.hasSuffix(".115.com")
+                            || host.hasSuffix(".115cdn.net")
+                            || host.hasSuffix(".115cdn.com")
+                    }()
+                    guard isHttp, (isCloudCast || isAllowedPanCdn) else {
                         throw DlnaError.unsupported("无效的投屏地址")
                     }
                     let result = try await controller.play(
                         deviceId: deviceId,
                         url: url,
                         title: params.title ?? "LibreTV",
-                        protocolInfo: params.protocolInfo ?? "http-get:*:video/mpeg:*"
+                        contentType: params.contentType ?? "video/mpeg",
+                        protocolInfo: params.protocolInfo ?? "http-get:*:video/mpeg:*",
+                        mode: params.mode ?? "auto",
+                        headers: params.headers
                     )
                     payloadJson = encodeJson(result)
 

@@ -161,7 +161,7 @@ export async function discoverCastDevices(): Promise<CastDevice[]> {
   return Array.isArray(result?.devices) ? result.devices : [];
 }
 
-/** 让指定电视开始播放投屏地址；mode 缺省由原生决定（默认本地中转） */
+/** 让指定电视开始播放投屏地址；传入 headers 时由手机端本地局域网中继（0 云服务器流量） */
 export async function playCast(params: {
   deviceId: string;
   url: string;
@@ -169,6 +169,7 @@ export async function playCast(params: {
   contentType: string;
   protocolInfo: string;
   mode?: CastPlayMode;
+  headers?: Record<string, string>;
 }): Promise<CastPlayResult> {
   const result = await callCastBridge<CastPlayResult>('play', { ...params }, 25_000);
   return { mode: result?.mode === 'direct' ? 'direct' : 'relay' };

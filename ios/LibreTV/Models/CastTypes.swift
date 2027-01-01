@@ -25,6 +25,7 @@ struct CastPlayParams: Codable {
     let contentType: String?
     let protocolInfo: String?
     let mode: String?
+    let headers: [String: String]?
     let seconds: Double?
     let volume: Double?
     let muted: Bool?
