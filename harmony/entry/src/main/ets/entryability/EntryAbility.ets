@@ -34,36 +34,42 @@ export default class EntryAbility extends UIAbility {
       const uiCtx = win.getUIContext();
       const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
       const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-      AppStorage.setOrCreate<number>('topAvoidHeight', uiCtx.px2vp(sysArea.topRect.height));
-      AppStorage.setOrCreate<number>('bottomAvoidHeight', uiCtx.px2vp(navArea.bottomRect.height));
+      const topVp = uiCtx.px2vp(sysArea.topRect.height);
+      const bottomVp = uiCtx.px2vp(navArea.bottomRect.height);
+      AppStorage.setOrCreate<number>('topAvoidHeight', topVp);
+      AppStorage.setOrCreate<number>('bottomAvoidHeight', bottomVp);
     } catch (e) {
       // 窗口未就绪时忽略
     }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    windowStage.getMainWindow((winErr, win) => {
-      if (!winErr && win) {
-        this.mainWindow = win;
-        AppStorage.setOrCreate<window.Window>('mainWindow', win);
-        win.setWindowLayoutFullScreen(true).catch(() => {});
-        const isDark = AppStorage.get<boolean>('systemDark') !== false;
-        win.setWindowSystemBarProperties({
-          statusBarColor: '#00000000',
-          navigationBarColor: '#00000000',
-          statusBarContentColor: isDark ? '#FFFFFF' : '#1A1A1A',
-          navigationBarContentColor: isDark ? '#FFFFFF' : '#1A1A1A',
-        }).catch(() => {});
-      }
-    });
+    try {
+      const win = windowStage.getMainWindowSync();
+      this.mainWindow = win;
+      AppStorage.setOrCreate<window.Window>('mainWindow', win);
+    } catch (e) {
+      hilog.error(DOMAIN, 'LibreTV', 'getMainWindowSync failed: %{public}s', String(e));
+    }
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'LibreTV', 'Failed to load content. Cause: %{public}s', JSON.stringify(err));
         return;
       }
-      if (this.mainWindow !== null) {
-        const win = this.mainWindow;
+      const win = this.mainWindow;
+      if (win !== null) {
+        win.setWindowLayoutFullScreen(true).then(() => {
+          this.updateAvoidAreas(win);
+        }).catch(() => {});
+        const isDark = AppStorage.get<boolean>('webDark');
+        const effectiveDark = isDark !== undefined ? isDark : true;
+        win.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          navigationBarColor: '#00000000',
+          statusBarContentColor: effectiveDark ? '#FFFFFF' : '#1A1A1A',
+          navigationBarContentColor: effectiveDark ? '#FFFFFF' : '#1A1A1A',
+        }).catch(() => {});
         this.updateAvoidAreas(win);
         try {
           win.on('avoidAreaChange', () => {

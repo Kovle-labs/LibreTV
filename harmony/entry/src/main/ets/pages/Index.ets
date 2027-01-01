@@ -114,6 +114,7 @@ struct Index {
     setThemeListener((isDark: boolean) => {
       this.hasWebTheme = true;
       this.webDark = isDark;
+      AppStorage.setOrCreate<boolean>('webDark', isDark);
       this.applySystemBarStyle();
     });
     this.applySystemBarStyle();
@@ -370,5 +371,6 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(this.effectiveDark() ? '#0B101A' : '#F6F7F9')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
