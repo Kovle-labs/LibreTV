@@ -153,6 +153,10 @@ export interface AuthStatusResponse {
   defaultRecommendSource: 'douban' | 'bangumi' | 'hot-list' | null;
   /** 部署者通过 DEFAULT_IMAGE_MODE 环境变量指定的封面图加载方式默认值（未配置时为 null） */
   defaultImageMode: 'direct' | 'proxy' | null;
+  /** 内置或预置的网盘搜索源（如 PanSou） */
+  defaultPanSources?: PanSearchSource[];
+  /** 服务端已配置的全站共享网盘状态摘要（绝不含 Cookie 原文） */
+  panShared?: Partial<Record<PanProvider, PanSharedSummary>>;
 }
 
 // —— 直播 / IPTV ——
@@ -319,4 +323,11 @@ export interface PanVerifyResult {
   usedBytes?: number;
   freeBytes?: number;
   error?: string;
+}
+
+export interface PanSharedSummary {
+  configured: boolean;
+  nickname?: string;
+  isVip?: boolean;
+  updatedAt?: number;
 }

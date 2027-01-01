@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome, PanAccountConfig, PanProvider, PanSearchSource } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome, PanAccountConfig, PanProvider, PanSearchSource, PanSharedSummary } from './types';
 import { normalizeDoubanCategories, type DoubanCategory } from './douban-categories';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
@@ -311,12 +311,18 @@ interface AppState extends AppSettings {
   markEnvSubsSeen: (urls: string[]) => void;
   /** 网盘聚合搜索源（PanSou 等） */
   panSearchSources: PanSearchSource[];
+  /** 已见过并自动导入过的默认盘搜源 URL（用户手动删除后不再重复塞回） */
+  envPanSourcesSeen: string[];
+  /** 服务端全站共享网盘状态摘要（仅内存态，每次 /api/status 同步，不落 localStorage） */
+  panSharedStatus: Partial<Record<PanProvider, PanSharedSummary>>;
   /** 网盘账号配置（仅存本地，按次经 X-Pan-Cookie 请求头透传） */
   panAccounts: Partial<Record<PanProvider, PanAccountConfig>>;
   addPanSearchSource: (name: string, url: string) => void;
   removePanSearchSource: (key: string) => void;
   togglePanSearchSource: (key: string) => void;
   setPanAccount: (provider: PanProvider, patch: Partial<PanAccountConfig>) => void;
+  applyDefaultPanSources: (list: PanSearchSource[]) => void;
+  setPanSharedStatus: (summary: Partial<Record<PanProvider, PanSharedSummary>>) => void;
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
@@ -378,6 +384,8 @@ export const useAppStore = create<AppState>()(
       imageProxyModeTouched: false,
       customImageProxy: '',
       panSearchSources: [],
+      envPanSourcesSeen: [],
+      panSharedStatus: {},
       panAccounts: {},
 
       addPanSearchSource: (name, url) => {
@@ -418,6 +426,34 @@ export const useAppStore = create<AppState>()(
             [provider]: { ...prev, ...patch, provider },
           },
         });
+      },
+
+      applyDefaultPanSources: (list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const seen = new Set(get().envPanSourcesSeen);
+        const existing = get().panSearchSources;
+        const existingUrls = new Set(existing.map((s) => s.url.replace(/\/+$/, '')));
+        const nextSources = [...existing];
+        const nextSeen = [...get().envPanSourcesSeen];
+        let changed = false;
+        for (const item of list) {
+          const cleaned = item.url.trim().replace(/\/+$/, '');
+          if (!cleaned || seen.has(cleaned)) continue;
+          seen.add(cleaned);
+          nextSeen.push(cleaned);
+          changed = true;
+          if (!existingUrls.has(cleaned)) {
+            existingUrls.add(cleaned);
+            nextSources.push({ ...item, url: cleaned });
+          }
+        }
+        if (changed) {
+          set({ panSearchSources: nextSources, envPanSourcesSeen: nextSeen });
+        }
+      },
+
+      setPanSharedStatus: (summary) => {
+        set({ panSharedStatus: summary || {} });
       },
 
       addCustomApi: (api) => {
@@ -990,6 +1026,7 @@ export const useAppStore = create<AppState>()(
           state.doubanCategories = normalizeDoubanCategories(state.doubanCategories);
         }
         if (!Array.isArray(state.panSearchSources)) state.panSearchSources = [];
+        if (!Array.isArray(state.envPanSourcesSeen)) state.envPanSourcesSeen = [];
         if (!state.panAccounts || typeof state.panAccounts !== 'object') state.panAccounts = {};
         return state as AppState;
       },
@@ -1023,6 +1060,7 @@ export const useAppStore = create<AppState>()(
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
         panSearchSources: s.panSearchSources,
+        envPanSourcesSeen: s.envPanSourcesSeen,
         panAccounts: s.panAccounts,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），

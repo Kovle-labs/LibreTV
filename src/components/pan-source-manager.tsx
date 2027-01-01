@@ -22,10 +22,13 @@ export function PanSourceManager() {
   const { toast } = useToast();
 
   const quarkAccount = store.panAccounts.quark;
+  const quarkShared = store.panSharedStatus.quark;
   const [cookie, setCookie] = useState(quarkAccount?.cookie || '');
+  const [cookieScope, setCookieScope] = useState<'personal' | 'shared'>('personal');
   const [showCookie, setShowCookie] = useState(false);
   const [maxTempFiles, setMaxTempFiles] = useState(String(quarkAccount?.maxTempFiles ?? 10));
   const [verifying, setVerifying] = useState(false);
+  const [savingShared, setSavingShared] = useState(false);
   const [verifyInfo, setVerifyInfo] = useState<PanVerifyResult | null>(null);
 
   // 夸克 App 扫码登录状态
@@ -73,23 +76,33 @@ export function PanSourceManager() {
             setQrStatus('expired');
           } else if (poll.status === 'confirmed') {
             stopQrPoll();
-            setCookie(poll.cookie);
             const parsedMax = Math.max(1, Math.min(100, parseInt(maxTempFiles, 10) || 10));
-            store.setPanAccount('quark', {
-              cookie: poll.cookie,
-              tempDirName: 'LibreTV_Temp',
-              maxTempFiles: parsedMax,
-            });
             setQrToken('');
             setQrDataUrl('');
             setQrStatus('idle');
-            toast(`扫码登录成功：${poll.nickname || '夸克用户'}，Cookie 已自动填入`, 'success');
-            // 自动拉一次账号 VIP 与空间信息
-            try {
-              const info = await api.panVerify('quark', poll.cookie);
-              setVerifyInfo(info);
-            } catch {
-              /* 忽略验活展示错误 */
+
+            if (cookieScope === 'shared') {
+              try {
+                const sharedRes = await api.panSaveShared('quark', poll.cookie);
+                store.setPanSharedStatus(sharedRes.panShared);
+                toast(`扫码成功：${poll.nickname || '夸克用户'}，已设为全站共享`, 'success');
+              } catch (err) {
+                toast(err instanceof Error ? err.message : '保存全站共享失败', 'error');
+              }
+            } else {
+              setCookie(poll.cookie);
+              store.setPanAccount('quark', {
+                cookie: poll.cookie,
+                tempDirName: 'LibreTV_Temp',
+                maxTempFiles: parsedMax,
+              });
+              toast(`扫码登录成功：${poll.nickname || '夸克用户'}，已保存为仅自己用`, 'success');
+              try {
+                const info = await api.panVerify('quark', poll.cookie);
+                setVerifyInfo(info);
+              } catch {
+                /* 忽略验活展示错误 */
+              }
             }
           }
         } catch {
@@ -106,15 +119,46 @@ export function PanSourceManager() {
   const [sourceName, setSourceName] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
 
-  const handleSaveQuark = () => {
+  const handleSaveQuark = async () => {
     const parsedMax = Math.max(1, Math.min(100, parseInt(maxTempFiles, 10) || 10));
     setMaxTempFiles(String(parsedMax));
+    const cleaned = cookie.trim();
+    if (cookieScope === 'shared') {
+      if (!cleaned) {
+        toast('请先填写或扫码获取夸克 Cookie 再设为全站共享', 'warning');
+        return;
+      }
+      setSavingShared(true);
+      try {
+        const res = await api.panSaveShared('quark', cleaned);
+        store.setPanSharedStatus(res.panShared);
+        toast('已设为全站共享，所有用户登录即可观看 4K', 'success');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '保存全站共享失败', 'error');
+      } finally {
+        setSavingShared(false);
+      }
+      return;
+    }
     store.setPanAccount('quark', {
-      cookie: cookie.trim(),
+      cookie: cleaned,
       tempDirName: 'LibreTV_Temp',
       maxTempFiles: parsedMax,
     });
-    toast('夸克网盘配置已保存至本机', 'success');
+    toast('已保存为仅自己用（仅存本机浏览器）', 'success');
+  };
+
+  const handleClearShared = async () => {
+    setSavingShared(true);
+    try {
+      const res = await api.panClearShared('quark');
+      store.setPanSharedStatus(res.panShared);
+      toast('已取消全站共享 Cookie', 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '取消共享失败', 'error');
+    } finally {
+      setSavingShared(false);
+    }
   };
 
   const handleVerifyQuark = async () => {
@@ -173,7 +217,53 @@ export function PanSourceManager() {
 
       {/* 夸克网盘账号配置 */}
       <section className="space-y-3">
-        <SectionTitle title="夸克网盘 Cookie（本机存储）" />
+        <SectionTitle title="夸克网盘账号（支持全站共享 / 仅自己用）" />
+
+        {/* 全站共享状态条 */}
+        <div className="rounded-md border border-line bg-surface px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+          {quarkShared?.configured ? (
+            <>
+              <div className="text-emerald-400">
+                全站共享已开启：{quarkShared.nickname || '夸克共享账号'}
+                {quarkShared.isVip ? '（会员）' : ''}
+                <span className="text-faint ml-1.5">· 未填个人 Cookie 的用户将自动使用</span>
+              </div>
+              <button
+                type="button"
+                className="text-xs text-red-400 hover:underline shrink-0"
+                disabled={savingShared}
+                onClick={handleClearShared}
+              >
+                取消共享
+              </button>
+            </>
+          ) : (
+            <span className="text-faint">全站共享未开启（当前仅本机已填 Cookie 的用户可用）</span>
+          )}
+        </div>
+
+        {/* 生效范围切换 */}
+        <div className="inline-flex rounded-lg border border-line p-0.5 bg-surface-subtle text-xs">
+          <button
+            type="button"
+            onClick={() => setCookieScope('personal')}
+            className={`px-3 py-1 rounded-md transition-colors ${
+              cookieScope === 'personal' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
+            }`}
+          >
+            仅自己用（存本机）
+          </button>
+          <button
+            type="button"
+            onClick={() => setCookieScope('shared')}
+            className={`px-3 py-1 rounded-md transition-colors ${
+              cookieScope === 'shared' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
+            }`}
+          >
+            全部人共享（存服务端）
+          </button>
+        </div>
+
         <div className="space-y-2">
           <div className="relative">
             <input
@@ -227,13 +317,18 @@ export function PanSourceManager() {
             <button
               type="button"
               className="btn-primary btn-sm"
-              disabled={qrLoading}
+              disabled={qrLoading || savingShared}
               onClick={startQrLogin}
             >
-              {qrLoading ? <Spinner size="sm" /> : '夸克 App 扫码登录'}
+              {qrLoading ? <Spinner size="sm" /> : cookieScope === 'shared' ? '扫码并设为全站共享' : '夸克 App 扫码登录'}
             </button>
-            <button type="button" className="btn-ghost btn-sm" onClick={handleSaveQuark}>
-              保存 Cookie
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              disabled={savingShared}
+              onClick={handleSaveQuark}
+            >
+              {cookieScope === 'shared' ? '保存为全站共享' : '保存为仅自己用'}
             </button>
             <button
               type="button"

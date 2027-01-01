@@ -23,3 +23,5 @@ harmony/.idea/
 ios/build/
 ios/**/xcuserdata/
 ios/**/*.xcworkspace/xcuserdata/
+# 服务端共享网盘 Cookie 本地持久化目录（含敏感凭据，严禁入库）
+.libretv-data/

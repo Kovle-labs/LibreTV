@@ -77,6 +77,8 @@ function WatchContent() {
   const isPanMode = Boolean(panProvider && panShare);
   const panAccount = panProvider ? store.panAccounts[panProvider] : undefined;
   const panCookie = panAccount?.cookie || '';
+  const hasPanShared = Boolean(panProvider && store.panSharedStatus[panProvider]?.configured);
+  const hasPanAuth = Boolean(panCookie || hasPanShared);
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
@@ -123,7 +125,7 @@ function WatchContent() {
   // 详情查询：网盘模式走 /api/pan/detail，CMS 模式走 /api/detail
   const detailQuery = useQuery({
     queryKey: isPanMode
-      ? ['pan-detail', panProvider, panShare, panPwd, Boolean(panCookie)]
+      ? ['pan-detail', panProvider, panShare, panPwd, hasPanAuth]
       : ['detail', sourceKey, vodId, source?.url],
     queryFn: ({ signal }) => {
       if (isPanMode && panProvider) {
@@ -142,7 +144,7 @@ function WatchContent() {
       }
       return api.detail(vodId, source!, signal);
     },
-    enabled: isPanMode ? Boolean(verified && panCookie) : Boolean(source && vodId && verified),
+    enabled: isPanMode ? Boolean(verified && hasPanAuth) : Boolean(source && vodId && verified),
     staleTime: 5 * 60_000,
   });
 
@@ -169,7 +171,7 @@ function WatchContent() {
       currentPanFile?.provider,
       currentPanFile?.pwdId,
       currentPanFile?.fid,
-      Boolean(panCookie),
+      hasPanAuth,
       panAccount?.webProxyEnabled !== false,
     ],
     queryFn: ({ signal }) =>
@@ -183,7 +185,7 @@ function WatchContent() {
         panCookie,
         signal
       ),
-    enabled: Boolean(isPanMode && currentPanFile && panCookie && verified),
+    enabled: Boolean(isPanMode && currentPanFile && hasPanAuth && verified),
     staleTime: 30 * 60_000,
     retry: 1,
   });
@@ -470,8 +472,8 @@ function WatchContent() {
                       <Spinner size="lg" />
                       {isPanMode && <p className="text-xs text-faint">正在转存并换取夸克 4K 播放流…</p>}
                     </div>
-                  ) : isPanMode && !panCookie ? (
-                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」填写夸克网盘 Cookie</p>
+                  ) : isPanMode && !hasPanAuth ? (
+                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」扫码登录或填写夸克网盘 Cookie</p>
                   ) : isPanMode && panStream ? (
                     <div className="space-y-3 max-w-md">
                       <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链（无在线转码流）</p>

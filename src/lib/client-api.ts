@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, PanEpisodeFile, PanProvider, PanSearchSource, PanStreamResult, PanVerifyResult } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, PanEpisodeFile, PanProvider, PanSearchSource, PanSharedSummary, PanStreamResult, PanVerifyResult } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -218,6 +218,28 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ provider, action: 'poll', token }),
     }),
+
+  panGetShared: () =>
+    request<{ panShared: Partial<Record<PanProvider, PanSharedSummary>> }>('/api/pan/shared'),
+
+  panSaveShared: (provider: PanProvider, cookie: string) =>
+    request<{ ok: boolean; summary: PanSharedSummary; panShared: Partial<Record<PanProvider, PanSharedSummary>> }>(
+      '/api/pan/shared',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Pan-Cookie': cookie.trim(),
+        },
+        body: JSON.stringify({ provider }),
+      }
+    ),
+
+  panClearShared: (provider: PanProvider = 'quark') =>
+    request<{ ok: boolean; panShared: Partial<Record<PanProvider, PanSharedSummary>> }>(
+      `/api/pan/shared?provider=${encodeURIComponent(provider)}`,
+      { method: 'DELETE' }
+    ),
 
   /**
    * 批量画质探测（NDJSON 流式）：展开来源面板时逐条回调，先到的源先显示画质。

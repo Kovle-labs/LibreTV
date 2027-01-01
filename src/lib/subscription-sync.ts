@@ -220,6 +220,12 @@ export async function applyEnvPresets(
   if (Array.isArray(status.defaultSubscriptions) && status.defaultSubscriptions.length > 0) {
     await syncEnvSubscriptions(status.defaultSubscriptions);
   }
+  if (Array.isArray(status.defaultPanSources) && status.defaultPanSources.length > 0) {
+    useAppStore.getState().applyDefaultPanSources(status.defaultPanSources);
+  }
+  if (status.panShared) {
+    useAppStore.getState().setPanSharedStatus(status.panShared);
+  }
   // 用户订阅的自动刷新：/api/source-list 需要鉴权，未登录时调用只会白拿一堆 401。
   // 放在预置订阅之后，预置订阅刚同步过的条目这里会因「未满周期」自然跳过。
   if (options?.verified ?? status.verified) {

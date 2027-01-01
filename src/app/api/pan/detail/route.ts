@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { extractPanCookie, getPanDriver } from '@/lib/pan';
+import { getPanDriver, resolvePanCookie } from '@/lib/pan';
 import { formatPanEpisodeName } from '@/lib/pan/driver';
 import type { PanProvider, VideoDetail } from '@/lib/types';
 
@@ -38,9 +38,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `暂不支持该网盘类型：${provider}` }, { status: 400 });
   }
 
-  const cookie = extractPanCookie(req);
+  const cookie = resolvePanCookie(req, provider);
   if (!cookie) {
-    return NextResponse.json({ error: '请先在「源管理 → 网盘源」中填写夸克网盘 Cookie' }, { status: 400 });
+    return NextResponse.json({ error: '请先在「源管理 → 网盘源 (4K)」中扫码登录或填写夸克网盘 Cookie' }, { status: 400 });
   }
 
   try {

@@ -5,13 +5,16 @@ import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
+import { getEnvPanSources } from '@/lib/env-pan-sources';
+import { getSharedPanSummary } from '@/lib/pan/shared-cookie';
 
 export const runtime = 'nodejs';
 
-/** 站点状态：客户端据此决定是否弹出登录框 / 提示管理员配置密码，并获取预置采集站与预置直播源 */
+/** 站点状态：客户端据此决定是否弹出登录框 / 提示管理员配置密码，并获取预置采集站、直播源与网盘配置 */
 export async function GET(req: Request) {
   const passwordRequired = isPasswordConfigured();
   const verified = passwordRequired && sessionFromCookieHeader(req.headers.get('cookie'));
+
   return NextResponse.json({
     passwordRequired,
     verified,
@@ -23,6 +26,10 @@ export async function GET(req: Request) {
     defaultLiveSources: getEnvLiveSources(),
     // 部署者通过 DEFAULT_SUBSCRIPTIONS 预置的 SourceList 订阅链接
     defaultSubscriptions: getEnvSubscriptions(),
+    // 部署者通过 DEFAULT_PAN_SOURCES 预置的网盘搜索源（如 PanSou）
+    defaultPanSources: getEnvPanSources(),
+    // 全站共享网盘账号状态摘要（绝不返回 Cookie 原文）
+    panShared: getSharedPanSummary(),
     // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的首页推荐数据源默认值（未配置时为 null）
     defaultRecommendSource: getEnvRecommendSource() ?? null,
     // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时为 null）

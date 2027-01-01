@@ -63,9 +63,10 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
 
     if (item.pan) {
       const cookie = store.panAccounts[item.pan.provider]?.cookie || '';
-      if (!cookie) {
+      const hasShared = Boolean(store.panSharedStatus[item.pan.provider]?.configured);
+      if (!cookie && !hasShared) {
         setLoading(false);
-        setError('请先在「设置 → 源管理 → 网盘源 (4K)」中填写夸克网盘 Cookie');
+        setError('请先在「设置 → 源管理 → 网盘源 (4K)」中扫码登录或填写夸克网盘 Cookie');
         return;
       }
       api
