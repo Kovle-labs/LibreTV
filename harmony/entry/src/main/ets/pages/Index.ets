@@ -253,7 +253,7 @@ struct Index {
   @Builder
   SettingsView() {
     Column({ space: 14 }) {
-      Text('LibreTV 投屏')
+      Text('LibreTV')
         .fontSize(26)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.effectiveDark() ? '#E6F2FF' : '#1A1A1A')

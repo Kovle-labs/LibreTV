@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "LibreTV 鸿蒙投屏客户端"
+      "value": "LibreTV 鸿蒙客户端"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "LibreTV 鸿蒙投屏客户端"
+      "value": "LibreTV 鸿蒙客户端"
     },
     {
       "name": "EntryAbility_label",
-      "value": "LibreTV 投屏"
+      "value": "LibreTV"
     }
   ]
 }
