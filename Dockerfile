@@ -29,6 +29,9 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
+# 预创建共享网盘数据目录并归属 nextjs，确保挂载命名卷后非 root 用户可写
+RUN mkdir -p /app/.libretv-data && chown nextjs:nodejs /app/.libretv-data
+
 USER nextjs
 
 EXPOSE 8080
