@@ -26,6 +26,7 @@ describe('buildFfmpegRemuxArgs', () => {
     expect(args.join(' ')).toContain('-f mpegts pipe:1');
     expect(args.join(' ')).toContain('-re');
     expect(args.join(' ')).toContain('-protocol_whitelist http,tcp,crypto');
+    expect(args.join(' ')).toContain('-allowed_extensions ALL');
     expect(args.join(' ')).toContain('-rw_timeout 15000000');
   });
 });

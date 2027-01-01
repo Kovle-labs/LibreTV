@@ -20,6 +20,9 @@ export function buildFfmpegRemuxArgs(inputUrl: string): string[] {
     '-re',
     // 纵深防御：即使清单里混入未重写的 URL，也禁止 ffmpeg 走 file/https 等协议
     '-protocol_whitelist', 'http,tcp,crypto',
+    // 站内重写后的分片与 AES-128 密钥地址均为 /api/cast/stream?token=...（无 .ts/.key 后缀），
+    // ffmpeg HLS 解复用器默认会按扩展名拦截，需显式放行（上游安全由站内代理的 SSRF 校验保证）
+    '-allowed_extensions', 'ALL',
     // 上游分片静默卡死时让 ffmpeg 超时退出，避免进程无限挂起
     '-rw_timeout', '15000000',
     '-i', inputUrl,

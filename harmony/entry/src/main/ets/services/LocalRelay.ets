@@ -1,5 +1,6 @@
 import { http, socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 /**
  * 手机本地 HTTP 中转：
@@ -85,6 +86,7 @@ export class LocalRelay {
   private server: socket.TCPSocketServer | null = null;
   private port: number = 0;
   private pathId: string = '';
+  private relayPath: string = '';
   private targetUrl: string = '';
   private contentType: string = '';
   private connections: Map<number, socket.TCPSocketConnection> = new Map<number, socket.TCPSocketConnection>();
@@ -95,7 +97,7 @@ export class LocalRelay {
   }
 
   getLocalUrl(ip: string): string {
-    return 'http://' + ip + ':' + this.port + '/r/' + this.pathId;
+    return 'http://' + ip + ':' + this.port + this.relayPath;
   }
 
   async start(url: string, contentType: string): Promise<void> {
@@ -103,6 +105,8 @@ export class LocalRelay {
     this.targetUrl = url;
     this.contentType = contentType;
     this.pathId = Date.now().toString(36) + Math.floor(Math.random() * 0x7fffffff).toString(36);
+    const ext = contentType.indexOf('mp4') >= 0 ? '.mp4' : '.ts';
+    this.relayPath = '/r/' + this.pathId + ext;
 
     const server = socket.constructTCPSocketServerInstance();
     await server.listen({ address: '0.0.0.0', port: 0, family: 1 });
@@ -125,6 +129,7 @@ export class LocalRelay {
     this.server = null;
     this.port = 0;
     this.pathId = '';
+    this.relayPath = '';
     const reqs: http.HttpRequest[] = Array.from(this.requests.values());
     this.requests.clear();
     for (let i = 0; i < reqs.length; i++) {
@@ -280,10 +285,10 @@ export class LocalRelay {
       activeRequest = request;
       this.requests.set(conn.clientId, request);
 
-      let responseCode = -1;
-      let responseHandled = false;
+      let headersReceived = false;
+      let streamingAllowed = false;
+      let waitingErrorCode = false;
       let headersWritten = false;
-      let ended = false;
       let upstream: RelayUpstreamHeaders = {
         contentType: '',
         contentRange: '',
@@ -305,21 +310,54 @@ export class LocalRelay {
         if (cr.length > 0 && ar.length === 0) {
           ar = 'bytes';
         }
+        hilog.info(
+          0x0000,
+          'LibreTV',
+          'Relay writeHead status=%{public}s ct=%{public}s cl=%{public}s',
+          status,
+          ct,
+          upstream.contentLength
+        );
         writeHead(status, ct, cr, upstream.contentLength, ar);
       };
 
-      const handleResponseReady = (): void => {
-        if (responseHandled || closed || closing) {
+      const isLikelyErrorContentType = (ct: string): boolean => {
+        const lower = ct.trim().toLowerCase();
+        return lower.startsWith('application/json') || lower.startsWith('text/');
+      };
+
+      // 注意：HarmonyOS 的 requestInStream() Promise 只在整条流传输完成后才 resolve，
+      // 不能等它 resolve 再向电视写响应头（否则长视频永远写不出响应头，缓冲满即断流）。
+      // 因此在 headersReceive 收到上游响应头后立即判断是否为媒体流并开始边拉边转。
+      request.on('headersReceive', (obj: Object) => {
+        if (closed || closing || headersReceived) {
           return;
         }
-        responseHandled = true;
-        if (responseCode < 200 || responseCode >= 400) {
-          // 云端 401/502/503 等错误不能包装成 200 视频流
-          sendErrorResponse(responseCode);
-          destroyRequest();
-          closeConnection();
+        headersReceived = true;
+        const headers = toHeaderRecord(obj);
+        const statusHeader = readHeader(headers, ':status');
+        const ct = readHeader(headers, 'content-type');
+        upstream = {
+          contentType: ct,
+          contentRange: readHeader(headers, 'content-range'),
+          contentLength: readHeader(headers, 'content-length'),
+          acceptRanges: readHeader(headers, 'accept-ranges'),
+        };
+        const statusNum = statusHeader.length > 0 ? parseInt(statusHeader, 10) : 0;
+        if ((statusNum >= 400) || isLikelyErrorContentType(ct)) {
+          hilog.warn(
+            0x0000,
+            'LibreTV',
+            'Relay upstream non-media response status=%{public}s ct=%{public}s',
+            statusHeader,
+            ct
+          );
+          waitingErrorCode = true;
+          pendingChunks.length = 0;
+          pendingChunkBytes = 0;
           return;
         }
+        streamingAllowed = true;
         writeResponseHeadOnce();
         for (let i = 0; i < pendingChunks.length; i++) {
           if (!enqueue(pendingChunks[i])) {
@@ -328,29 +366,13 @@ export class LocalRelay {
         }
         pendingChunks.length = 0;
         pendingChunkBytes = 0;
-        if (ended) {
-          closeConnection();
-        }
-      };
-
-      request.on('headersReceive', (obj: Object) => {
-        if (closed || closing) {
-          return;
-        }
-        const headers = toHeaderRecord(obj);
-        upstream = {
-          contentType: readHeader(headers, 'content-type'),
-          contentRange: readHeader(headers, 'content-range'),
-          contentLength: readHeader(headers, 'content-length'),
-          acceptRanges: readHeader(headers, 'accept-ranges'),
-        };
       });
 
       request.on('dataReceive', (chunk: ArrayBuffer) => {
-        if (closed || closing) {
+        if (closed || closing || waitingErrorCode) {
           return;
         }
-        if (!responseHandled) {
+        if (!headersReceived) {
           pendingChunks.push(chunk);
           pendingChunkBytes += chunk.byteLength;
           if (pendingChunkBytes > MAX_PRE_RESPONSE_BYTES) {
@@ -358,7 +380,7 @@ export class LocalRelay {
           }
           return;
         }
-        if (responseCode < 200 || responseCode >= 400) {
+        if (!streamingAllowed) {
           return;
         }
         writeResponseHeadOnce();
@@ -366,14 +388,12 @@ export class LocalRelay {
       });
 
       request.on('dataEnd', () => {
-        ended = true;
-        if (closed || closing || !responseHandled) {
+        if (closed || closing || waitingErrorCode) {
           return;
         }
-        if (responseCode < 200 || responseCode >= 400) {
-          return;
+        if (streamingAllowed) {
+          closeConnection();
         }
-        closeConnection();
       });
 
       const headers: Record<string, string> = {};
@@ -390,21 +410,39 @@ export class LocalRelay {
       };
 
       request.requestInStream(this.targetUrl, options).then((code: number) => {
-        responseCode = code;
-        handleResponseReady();
-      }).catch(() => {
         if (closed || closing) {
           return;
         }
-        if (!responseHandled) {
-          responseCode = 502;
-          responseHandled = true;
-          sendErrorResponse(502);
+        if (!headersWritten) {
+          if (code < 200 || code >= 400) {
+            hilog.warn(0x0000, 'LibreTV', 'Relay upstream error code=%{public}d', code);
+            sendErrorResponse(code);
+          } else {
+            writeResponseHeadOnce();
+            for (let i = 0; i < pendingChunks.length; i++) {
+              if (!enqueue(pendingChunks[i])) {
+                break;
+              }
+            }
+          }
+          pendingChunks.length = 0;
+          pendingChunkBytes = 0;
           destroyRequest();
           closeConnection();
         } else {
+          destroyRequest();
           closeConnection();
         }
+      }).catch((err: Object) => {
+        hilog.warn(0x0000, 'LibreTV', 'Relay requestInStream failed: %{public}s', String(err));
+        if (closed || closing) {
+          return;
+        }
+        if (!headersWritten) {
+          sendErrorResponse(502);
+        }
+        destroyRequest();
+        closeConnection();
       });
     };
 
@@ -464,7 +502,8 @@ export class LocalRelay {
       }
       headerParsed = true;
       const req = parseRelayRequest(headerText);
-      if (req.path !== '/r/' + this.pathId) {
+      hilog.info(0x0000, 'LibreTV', 'Relay TV request %{public}s %{public}s range=%{public}s', req.method, req.path, req.range);
+      if (req.path !== this.relayPath) {
         writeHead('404 Not Found', 'text/plain', '', '', '');
         closeConnection();
         return;

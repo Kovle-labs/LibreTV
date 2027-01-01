@@ -31,7 +31,7 @@ export class CastController {
     }
     try {
       const info: wantAgent.WantAgentInfo = {
-        wants: [{ bundleName: 'com.libretv.harmony', abilityName: 'EntryAbility' }],
+        wants: [{ bundleName: ctx.abilityInfo.bundleName, abilityName: 'EntryAbility' }],
         actionType: wantAgent.OperationType.START_ABILITY,
         requestCode: 0,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
@@ -113,6 +113,7 @@ export class CastController {
     }
 
     try {
+      hilog.info(0x0000, 'LibreTV', 'Cast play device=%{public}s mode=%{public}s tvUrl=%{public}s', device.name, usedRelay ? 'relay' : 'direct', tvUrl);
       await playOnDevice(device, tvUrl, title, protocolInfo);
     } catch (err) {
       if (usedRelay) {
