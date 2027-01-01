@@ -2,14 +2,16 @@ import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseCmsJson, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
+import { searchPanSource } from '@/lib/pan/search';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
-import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
+import type { PanSearchSource, SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
 interface SearchBody {
   wd: string;
   sources: SourceConfig[];
+  panSources?: PanSearchSource[];
   filterAdult?: boolean;
 }
 
@@ -17,9 +19,10 @@ interface SearchBody {
 const SEARCH_CACHE_TTL = 60 * 1000;
 
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
-function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean): string {
+function searchCacheKey(wd: string, sources: SourceConfig[], panSources: PanSearchSource[], filterAdult: boolean): string {
   const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
-  return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
+  const panUrls = panSources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
+  return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}\npan:${panUrls}`;
 }
 
 /**
@@ -203,13 +206,16 @@ export async function POST(req: Request) {
   if (!wd || wd.length > 100) {
     return NextResponse.json({ error: '搜索关键词无效' }, { status: 400 });
   }
-  if (!Array.isArray(body.sources) || body.sources.length === 0) {
-    return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
+  const sources = Array.isArray(body.sources) ? body.sources.slice(0, 50) : [];
+  const panSources = Array.isArray(body.panSources)
+    ? body.panSources.filter((s) => s && s.enabled !== false && s.url).slice(0, 10)
+    : [];
+  if (sources.length === 0 && panSources.length === 0) {
+    return NextResponse.json({ error: '请至少选择一个点播源或网盘搜索源' }, { status: 400 });
   }
-  const sources = body.sources.slice(0, 50);
   const filterAdult = body.filterAdult !== false;
 
-  const cacheKey = searchCacheKey(wd, sources, filterAdult);
+  const cacheKey = searchCacheKey(wd, sources, panSources, filterAdult);
   const cached = getCache<SearchResponse>(cacheKey);
   if (cached) {
     // 流式模式下缓存命中也要走 done 事件，客户端解析逻辑保持单一
@@ -222,9 +228,14 @@ export async function POST(req: Request) {
     return NextResponse.json(cached);
   }
 
+  const tasks: Array<() => Promise<SourceSearchOutcome>> = [
+    ...sources.map((source) => () => searchSource(source, wd)),
+    ...panSources.map((panSource) => () => searchPanSource(panSource, wd)),
+  ];
+
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
+    const outcomes = await Promise.all(tasks.map((run) => run()));
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
@@ -244,10 +255,10 @@ export async function POST(req: Request) {
       };
 
       // 逐源结算即推送；outcomes 按下标回填保证聚合顺序稳定
-      const outcomes: SourceSearchOutcome[] = new Array(sources.length);
+      const outcomes: SourceSearchOutcome[] = new Array(tasks.length);
       await Promise.all(
-        sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd);
+        tasks.map(async (runTask, i) => {
+          const outcome = await runTask();
           outcomes[i] = outcome;
           // 中间结果与最终结果共用去重和过滤规则，避免无关/成人条目短暂出现在页面上。
           const { list } = aggregateOutcomes([outcome], wd, filterAdult);

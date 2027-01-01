@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome } from './types';
+import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome, PanAccountConfig, PanProvider, PanSearchSource } from './types';
 import { normalizeDoubanCategories, type DoubanCategory } from './douban-categories';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
@@ -309,6 +309,14 @@ interface AppState extends AppSettings {
   /** 清除全部跳过片段（设置面板的「清除全部」入口） */
   clearAllSkipMarks: () => void;
   markEnvSubsSeen: (urls: string[]) => void;
+  /** 网盘聚合搜索源（PanSou 等） */
+  panSearchSources: PanSearchSource[];
+  /** 网盘账号配置（仅存本地，按次经 X-Pan-Cookie 请求头透传） */
+  panAccounts: Partial<Record<PanProvider, PanAccountConfig>>;
+  addPanSearchSource: (name: string, url: string) => void;
+  removePanSearchSource: (key: string) => void;
+  togglePanSearchSource: (key: string) => void;
+  setPanAccount: (provider: PanProvider, patch: Partial<PanAccountConfig>) => void;
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
@@ -369,6 +377,48 @@ export const useAppStore = create<AppState>()(
       imageProxyMode: 'direct',
       imageProxyModeTouched: false,
       customImageProxy: '',
+      panSearchSources: [],
+      panAccounts: {},
+
+      addPanSearchSource: (name, url) => {
+        const cleaned = url.trim().replace(/\/+$/, '');
+        if (!cleaned) return;
+        const list = get().panSearchSources;
+        if (list.some((s) => s.url.replace(/\/+$/, '') === cleaned)) return;
+        let idx = 0;
+        const used = new Set(list.map((s) => s.key));
+        while (used.has(`pan_${idx}`)) idx++;
+        const entry: PanSearchSource = {
+          key: `pan_${idx}`,
+          name: name.trim() || cleaned,
+          url: cleaned,
+          adapter: 'pansou',
+          enabled: true,
+        };
+        set({ panSearchSources: [...list, entry] });
+      },
+
+      removePanSearchSource: (key) => {
+        set({ panSearchSources: get().panSearchSources.filter((s) => s.key !== key) });
+      },
+
+      togglePanSearchSource: (key) => {
+        set({
+          panSearchSources: get().panSearchSources.map((s) =>
+            s.key === key ? { ...s, enabled: !s.enabled } : s
+          ),
+        });
+      },
+
+      setPanAccount: (provider, patch) => {
+        const prev = get().panAccounts[provider] ?? { provider, cookie: '', tempDirName: 'LibreTV_Temp', maxTempFiles: 10 };
+        set({
+          panAccounts: {
+            ...get().panAccounts,
+            [provider]: { ...prev, ...patch, provider },
+          },
+        });
+      },
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
@@ -879,8 +929,9 @@ export const useAppStore = create<AppState>()(
       // v8：订阅新增 refreshDays / failStreak——两者都缺省即「纯手动 + 无失败记录」，
       //     与旧行为完全一致，因此无需改写存量数据，仅借版本号让 migrate 跑一遍。
       // v9：首页推荐新增自定义栏目列表；老快照补空数组，继续使用内置分类。
+      // v10：新增网盘 4K 搜索源与本地账号配置（Cookie 仅存本机，按请求头透传）。
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
-      version: 9,
+      version: 10,
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
@@ -938,6 +989,8 @@ export const useAppStore = create<AppState>()(
         if (version < 9) {
           state.doubanCategories = normalizeDoubanCategories(state.doubanCategories);
         }
+        if (!Array.isArray(state.panSearchSources)) state.panSearchSources = [];
+        if (!state.panAccounts || typeof state.panAccounts !== 'object') state.panAccounts = {};
         return state as AppState;
       },
       // envSources 由服务端每次下发，不进 localStorage；
@@ -969,6 +1022,8 @@ export const useAppStore = create<AppState>()(
         imageProxyMode: s.imageProxyMode,
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
+        panSearchSources: s.panSearchSources,
+        panAccounts: s.panAccounts,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），
       // 一旦首屏渲染依赖持久化状态就会与 SSR 输出不一致。

@@ -70,6 +70,7 @@ function savePreferredMode(mode: CastPlayMode): void {
 export function CastButton({
   url,
   title,
+  disableRelay = false,
   getCurrentTime,
   getDuration,
   onCastStart,
@@ -79,6 +80,8 @@ export function CastButton({
 }: {
   url: string;
   title: string;
+  /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），强制直连 */
+  disableRelay?: boolean;
   /** 获取本机播放器当前秒数：起投时从该位置开始 */
   getCurrentTime?: () => number;
   /** 获取本机播放器总时长：TS 转封装流无总时长时兜底展示与拖动上限 */
@@ -341,6 +344,10 @@ export function CastButton({
   };
 
   const handleSelectMode = (next: CastPlayMode) => {
+    if (disableRelay && next === 'relay') {
+      toast('网盘 4K 源已禁用云端中继，保护服务器带宽', 'info');
+      return;
+    }
     setPreferredMode(next);
     savePreferredMode(next);
   };
@@ -357,11 +364,24 @@ export function CastButton({
       try {
         const currentSec = Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
         const durationSec = Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
-        const prepared = await prepareCast(url, title, abort.signal);
+
+        // 网盘 4K 源绝不经过云服务器 /api/cast 中继，直接把流地址推给电视（零云流量）
+        const effectiveMode: CastPlayMode = disableRelay ? 'direct' : preferredMode;
+        const prepared = disableRelay
+          ? {
+              castUrl: url,
+              format: 'mp4' as const,
+              contentType: url.includes('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp4',
+              protocolInfo: url.includes('.m3u8')
+                ? 'http-get:*:application/vnd.apple.mpegurl:*'
+                : 'http-get:*:video/mp4:*',
+              expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+            }
+          : await prepareCast(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
 
         // TS 转封装流：直接带 start=<秒> 让云端 ffmpeg 从当前播放进度起流
-        const startOffset = prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
+        const startOffset = !disableRelay && prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
         const playUrl =
           startOffset > 0 ? withCastStartOffset(prepared.castUrl, startOffset) : prepared.castUrl;
 
@@ -371,7 +391,7 @@ export function CastButton({
           title,
           contentType: prepared.contentType,
           protocolInfo: prepared.protocolInfo,
-          mode: preferredMode,
+          mode: effectiveMode,
         });
         // playCast 期间用户已换集/卸载/取消：原生可能已开始投屏，主动补发一次 stop
         if (seq !== playSeqRef.current) {
@@ -417,7 +437,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, preferredMode, toast]
+    [url, title, preferredMode, disableRelay, toast]
   );
 
   const handleTogglePause = useCallback(async () => {

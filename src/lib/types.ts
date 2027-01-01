@@ -23,6 +23,8 @@ export interface SearchResultItem {
   /** 自定义源的 API 地址，详情请求需要 */
   sourceUrl?: string;
   isAdult?: boolean;
+  /** 网盘资源元数据（仅网盘盘搜结果携带，CMS 源为 undefined） */
+  pan?: PanShareMeta;
 }
 
 export interface VideoInfo {
@@ -41,10 +43,12 @@ export interface VideoInfo {
 }
 
 export interface Episode {
-  /** 播放地址 */
+  /** 播放地址（网盘分集在未换流前为空字符串，播放时按 panFile 动态换取） */
   url: string;
   /** 源站集名（如「第20261217期上」）；缺失时前端回退为序号 */
   name?: string;
+  /** 网盘分集文件引用（仅网盘源携带） */
+  panFile?: PanEpisodeFile;
 }
 
 export interface VideoDetail {
@@ -246,4 +250,73 @@ export interface SourceListPayload {
   liveSources: Omit<LiveSourceConfig, 'key'>[];
   /** 解析统计（格式、跳过与截断），老数据可能缺失 */
   stats?: SubscriptionParseStats;
+}
+
+// —— 网盘 4K 源 ——
+
+export type PanProvider = 'quark' | 'uc' | '115';
+
+export interface PanSearchSource {
+  key: string;
+  name: string;
+  /** 盘搜接口地址，如 https://pansou.example.com/api/search */
+  url: string;
+  /** 适配格式：默认 pansou，可扩展通用 JSON */
+  adapter?: 'pansou' | 'generic';
+  enabled: boolean;
+}
+
+export interface PanAccountConfig {
+  provider: PanProvider;
+  /** 用户在设置页手动填写的 Cookie（仅存本地，按次经请求头透传） */
+  cookie: string;
+  /** 临时转存目录名，默认 LibreTV_Temp */
+  tempDirName?: string;
+  /** 临时目录最多保留文件数，超出自动按时间删最旧，默认 10 */
+  maxTempFiles?: number;
+  /** 是否允许浏览器经服务端带 Cookie 代理播网盘在线流（默认开启；小带宽云服务器可关闭以 0 流量） */
+  webProxyEnabled?: boolean;
+}
+
+export interface PanShareMeta {
+  provider: PanProvider;
+  shareUrl: string;
+  sharePwd?: string;
+  /** 从标题提取的高画质标签，如 4K / HDR / 杜比视界 */
+  qualityTags?: string[];
+}
+
+export interface PanEpisodeFile {
+  provider: PanProvider;
+  pwdId: string;
+  stoken: string;
+  fid: string;
+  shareFidToken: string;
+  filename: string;
+  size?: number;
+}
+
+export interface PanStreamResult {
+  provider: PanProvider;
+  filename: string;
+  /** 原画直链（需携带 headers 访问） */
+  directUrl: string;
+  /** 网盘在线转码 HLS 地址（上游原始地址） */
+  hlsUrl?: string;
+  /** 带短时会话 token 的站内代理 HLS 地址（解决夸克 CDN 412 / CORS，仅 Web 代理开启时使用） */
+  proxyHlsUrl?: string;
+  /** 原画直链必需的请求头（User-Agent / Cookie / Referer） */
+  headers: Record<string, string>;
+  /** 预估过期时间戳（ms） */
+  expiresAt: number;
+}
+
+export interface PanVerifyResult {
+  ok: boolean;
+  nickname?: string;
+  isVip?: boolean;
+  totalBytes?: number;
+  usedBytes?: number;
+  freeBytes?: number;
+  error?: string;
 }

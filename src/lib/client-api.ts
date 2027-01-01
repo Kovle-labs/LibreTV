@@ -1,6 +1,6 @@
 'use client';
 
-import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
+import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult, PanEpisodeFile, PanProvider, PanSearchSource, PanStreamResult, PanVerifyResult } from './types';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -126,25 +126,98 @@ export const api = {
     wd: string,
     sources: SourceConfig[],
     filterAdult: boolean,
-    opts?: { signal?: AbortSignal; onSource?: (outcome: SourceSearchOutcome) => void }
+    opts?: {
+      signal?: AbortSignal;
+      onSource?: (outcome: SourceSearchOutcome) => void;
+      panSources?: PanSearchSource[];
+    }
   ): Promise<SearchResponse> => {
     const signal = opts?.signal;
     const onSource = opts?.onSource;
+    const panSources = opts?.panSources;
     if (!onSource) {
       return request<SearchResponse>('/api/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wd, sources, filterAdult }),
+        body: JSON.stringify({ wd, sources, panSources, filterAdult }),
         signal,
       });
     }
-    return searchStream(wd, sources, filterAdult, onSource, signal);
+    return searchStream(wd, sources, filterAdult, onSource, signal, panSources);
   },
 
   detail: (id: string, source: SourceConfig, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
     return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal });
   },
+
+  /** —— 网盘 4K（控制面 API，Cookie 经请求头按次透传，不落服务端） —— */
+
+  panVerify: (provider: PanProvider, cookie: string) =>
+    request<PanVerifyResult>('/api/pan/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Pan-Cookie': cookie.trim(),
+      },
+      body: JSON.stringify({ provider }),
+    }),
+
+  panDetail: (
+    params: {
+      provider: PanProvider;
+      shareUrl: string;
+      sharePwd?: string;
+      sourceKey?: string;
+      sourceName?: string;
+      title?: string;
+    },
+    cookie: string,
+    signal?: AbortSignal
+  ) =>
+    request<VideoDetail>('/api/pan/detail', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Pan-Cookie': cookie.trim(),
+      },
+      body: JSON.stringify(params),
+      signal,
+    }),
+
+  panPlay: (
+    params: { panFile: PanEpisodeFile; tempDirName?: string; maxTempFiles?: number; withWebProxy?: boolean },
+    cookie: string,
+    signal?: AbortSignal
+  ) =>
+    request<PanStreamResult>('/api/pan/play', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Pan-Cookie': cookie.trim(),
+      },
+      body: JSON.stringify(params),
+      signal,
+    }),
+
+  panQrStart: (provider: PanProvider = 'quark') =>
+    request<{ token: string; qrUrl: string; qrDataUrl: string }>('/api/pan/qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, action: 'start' }),
+    }),
+
+  panQrPoll: (token: string, provider: PanProvider = 'quark') =>
+    request<
+      | { status: 'waiting' }
+      | { status: 'scanned' }
+      | { status: 'expired' }
+      | { status: 'confirmed'; cookie: string; nickname?: string }
+    >('/api/pan/qr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, action: 'poll', token }),
+    }),
 
   /**
    * 批量画质探测（NDJSON 流式）：展开来源面板时逐条回调，先到的源先显示画质。
@@ -326,12 +399,13 @@ async function searchStream(
   sources: SourceConfig[],
   filterAdult: boolean,
   onSource: (outcome: SourceSearchOutcome) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  panSources?: PanSearchSource[]
 ): Promise<SearchResponse> {
   const res = await fetch('/api/search?stream=1', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wd, sources, filterAdult }),
+    body: JSON.stringify({ wd, sources, panSources, filterAdult }),
     signal,
   });
     throwForAuthStatus(res);
