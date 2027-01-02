@@ -10,7 +10,6 @@ import {
   getCastVolume,
   hasCastBridge,
   isPrivateLanUrl,
-  isPublicHlsUrl,
   pauseCast,
   playCast,
   prepareCast,
@@ -252,17 +251,6 @@ export function CastButton({
           expiresAt: Date.now() + 2 * 60 * 60 * 1000,
         };
       }
-      // 普通采集站 HLS 点播源 + 支持 AirPlay 1（原生 HLS）的电视：
-      // 直接走手机本地 HLS 中继 → AirPlay 1（0 云服务器流量、绕过海外服务器带宽瓶颈、原生 /scrub 秒拖进度）
-      if (!isLive && deviceSupportsAirplay && isPublicHlsUrl(targetUrl)) {
-        return {
-          castUrl: targetUrl,
-          format: 'mp4',
-          contentType: 'application/vnd.apple.mpegurl',
-          protocolInfo: 'http-get:*:application/vnd.apple.mpegurl:*',
-          expiresAt: Date.now() + 2 * 60 * 60 * 1000,
-        };
-      }
       const upstreamUrl = disableRelay && fallbackCastUrl ? fallbackCastUrl : targetUrl;
       try {
         return await prepareCast(upstreamUrl, targetTitle, signal, {
@@ -287,8 +275,8 @@ export function CastButton({
   );
 
   /**
-   * 执行投屏播放；若直投地址（网盘直链或采集站公网 HLS）被旧版客户端原生白名单拦截，
-   * 自动回退为经服务端签名签发的 /api/cast/stream?token=... 地址，保证无缝兼容。
+   * 执行投屏播放；若网盘直链被客户端原生白名单拦截（如旧版 Android App 或新 CDN 域名），
+   * 自动回退为经服务端 panSession 签名签发的 /api/cast/stream?token=... 地址，保证无缝投屏。
    */
   const playWithPanFallback = useCallback(
     async (params: {
@@ -327,19 +315,13 @@ export function CastButton({
       } catch (err) {
         const rejectedByBridge =
           err instanceof Error && /无效的投屏地址/.test(err.message);
-        const isPublicAirPlayHls =
-          !useDirectPan &&
-          !isLive &&
-          params.prepared.contentType === 'application/vnd.apple.mpegurl' &&
-          isPublicHlsUrl(params.prepared.castUrl);
-        const canPanFallback = Boolean(useDirectPan && panSessionToken && (fallbackCastUrl || url));
-        if (!rejectedByBridge || (!canPanFallback && !isPublicAirPlayHls)) {
+        const fallbackUrl = fallbackCastUrl || url;
+        if (!rejectedByBridge || !useDirectPan || !panSessionToken || !fallbackUrl) {
           throw err;
         }
-        const fallbackUrl = canPanFallback ? (fallbackCastUrl || url) : params.prepared.castUrl;
         const cloudPrepared = await prepareCast(fallbackUrl, params.targetTitle, params.signal, {
           live: isLive,
-          panSession: canPanFallback ? panSessionToken : undefined,
+          panSession: panSessionToken,
         });
         const fallbackStart =
           !isLive && cloudPrepared.format === 'ts' && params.startSec >= 5 ? params.startSec : 0;
@@ -406,11 +388,7 @@ export function CastButton({
         const prepared = await resolveCastTarget(url, title, abort.signal, currentActive.supportsAirplay);
         if (seq !== playSeqRef.current) return;
         const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
-        const isLocalAirPlayHls =
-          !isLive &&
-          currentActive.supportsAirplay &&
-          prepared.contentType === 'application/vnd.apple.mpegurl';
-        const nextMode: CastPlayMode = hasPanHeaders || isLocalAirPlayHls ? 'relay' : currentActive.mode;
+        const nextMode: CastPlayMode = hasPanHeaders ? 'relay' : currentActive.mode;
         const played = await playWithPanFallback({
           deviceId: currentActive.deviceId,
           prepared,
@@ -586,16 +564,11 @@ export function CastButton({
         const durationSec = isLive ? 0 : Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
 
         // 原画直投模式携带夸克请求头由手机端 LocalRelay 局域网中继（0 云流量）；
-        // 支持 AirPlay 1 的电视播公网 HLS 也走手机端 LocalRelay（0 云流量、原生 /scrub 秒拖）；
-        // 其余场景通过云端转封装为电视通吃的 MPEG-TS 流
+        // 兼容模式与采集站点播均走 DLNA（电视直连 / 手机中转可切换）
         const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
+        const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : preferredMode;
         const prepared = await resolveCastTarget(url, title, abort.signal, Boolean(device.supportsAirplay));
         if (seq !== playSeqRef.current) return;
-        const isLocalAirPlayHls =
-          !isLive &&
-          Boolean(device.supportsAirplay) &&
-          prepared.contentType === 'application/vnd.apple.mpegurl';
-        const effectiveMode: CastPlayMode = hasPanHeaders || isLocalAirPlayHls ? 'relay' : preferredMode;
 
         const played = await playWithPanFallback({
           deviceId: device.id,
@@ -891,25 +864,19 @@ export function CastButton({
                   <p className="truncate text-sm font-semibold text-content">{active.deviceName}</p>
                   <p className="truncate text-xs text-muted">{active.title}</p>
                 </div>
-                {active.supportsAirplay && active.contentType === 'application/vnd.apple.mpegurl' ? (
-                  <span className="shrink-0 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent">
-                    AirPlay 本地直传
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={switchingMode || seeking}
-                    onClick={() => { void handleSwitchMode(); }}
-                    className="shrink-0 rounded-full border border-line bg-chip px-2.5 py-1 text-[11px] text-muted transition-all active:scale-95 hover:text-content disabled:opacity-50"
-                    title="点击切换传输模式"
-                  >
-                    {switchingMode
-                      ? '切换中…'
-                      : active.mode === 'direct'
-                        ? '直连 · 切中转'
-                        : '中转 · 切直连'}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={switchingMode || seeking}
+                  onClick={() => { void handleSwitchMode(); }}
+                  className="shrink-0 rounded-full border border-line bg-chip px-2.5 py-1 text-[11px] text-muted transition-all active:scale-95 hover:text-content disabled:opacity-50"
+                  title="点击切换传输模式"
+                >
+                  {switchingMode
+                    ? '切换中…'
+                    : active.mode === 'direct'
+                      ? '直连 · 切中转'
+                      : '中转 · 切直连'}
+                </button>
               </div>
 
               {/* 点播显示进度条；直播显示实时状态条 */}
