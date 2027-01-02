@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/components/auth';
 
@@ -90,7 +91,7 @@ export function SiteFooter() {
   const { version } = useAuth();
   const upstreamUpdate = useUpstreamUpdate(version);
   return (
-    <footer className="border-t border-line py-4">
+    <footer className="border-t border-line py-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:pb-4">
       <p className="text-center text-xs text-faint">
         <a
           href="https://github.com/LibreSpark/LibreTV"
@@ -101,6 +102,10 @@ export function SiteFooter() {
           LibreTV{version ? ` v${version}` : ''}
           {version && <UpdateTip update={upstreamUpdate} />}
         </a>
+        {' · '}
+        <Link href="/about" className="hover:text-accent">
+          关于
+        </Link>
         {' · '}
         AGPL-3.0 License
       </p>

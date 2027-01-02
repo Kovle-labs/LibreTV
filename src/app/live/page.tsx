@@ -264,7 +264,7 @@ function LiveContent() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:pb-4">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* 主栏：播放器 + 信息条 + 节目单 */}
           <div className="min-w-0">
@@ -516,10 +516,10 @@ function LiveContent() {
           </aside>
         </div>
 
-        {/* 移动端呼出频道列表的悬浮按钮（播放中才出现；未选台时列表已直出） */}
+        {/* 移动端呼出频道列表的悬浮按钮（播放中才出现；留出底部导航栏高度避免重叠） */}
         {!listOpen && !inlineMobileList && channels.length > 0 && (
           <button
-            className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm text-on-accent shadow-lg lg:hidden"
+            className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] sm:bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm text-on-accent shadow-lg lg:hidden"
             onClick={() => setListOpen(true)}
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

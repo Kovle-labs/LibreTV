@@ -413,12 +413,15 @@ export function DetailModal({
             <EmptyState variant="plain" title="没有匹配的来源" />
           ) : (
             <ul className="space-y-1.5">
-              {displayedSources.map((candidate) => {
+              {displayedSources.map((candidate, idx) => {
                 const cKey = itemKeyOf(candidate);
                 const qKey = qualityKey(candidate.sourceKey, candidate.vodId);
                 const isSelected = cKey === activeKey;
                 const hist = historyByKey[cKey];
                 const epLabel = compactRemarks(candidate.remarks);
+                const panTag = candidate.pan
+                  ? candidate.pan.qualityTags?.join(' ') || `#${candidate.vodId.replace(/^quark_/, '').slice(0, 6) || idx + 1}`
+                  : undefined;
                 return (
                   <li key={cKey}>
                     <div
@@ -444,7 +447,9 @@ export function DetailModal({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-medium text-content truncate">{candidate.sourceName}</span>
+                          <span className="font-medium text-content truncate">
+                            {candidate.pan ? `${candidate.sourceName} · 分享 ${idx + 1}` : candidate.sourceName}
+                          </span>
                           {isSelected && (
                             <span className="tag bg-accent/15 text-accent shrink-0">当前</span>
                           )}
@@ -455,13 +460,19 @@ export function DetailModal({
                           )}
                         </div>
                       </div>
-                      <QualityBadge
-                        entry={qualities[qKey]}
-                        loading={probing[qKey]}
-                        onRetry={() => retry([candidate])}
-                        className="min-w-[3.25rem] justify-center tabular-nums"
-                      />
-                      {epLabel && (
+                      {candidate.pan ? (
+                        <span className="tag bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {panTag}
+                        </span>
+                      ) : (
+                        <QualityBadge
+                          entry={qualities[qKey]}
+                          loading={probing[qKey]}
+                          onRetry={() => retry([candidate])}
+                          className="min-w-[3.25rem] justify-center tabular-nums"
+                        />
+                      )}
+                      {epLabel && !candidate.pan && (
                         <span className="text-faint shrink-0 tabular-nums">{epLabel}</span>
                       )}
                     </div>

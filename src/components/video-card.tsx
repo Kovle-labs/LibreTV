@@ -54,12 +54,13 @@ function buildGroup(
  */
 export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
   const byName = new Map<string, SearchResultItem[]>();
-  const panItems: SearchResultItem[] = [];
+  const panByName = new Map<string, SearchResultItem[]>();
   for (const item of list) {
     const k = (item.name || '').trim();
     if (!k) continue;
     if (item.pan) {
-      panItems.push(item);
+      if (!panByName.has(k)) panByName.set(k, []);
+      panByName.get(k)!.push(item);
       continue;
     }
     if (!byName.has(k)) byName.set(k, []);
@@ -78,9 +79,8 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
       groups.push(buildGroup(`cms|${name}|${years[0] ?? ''}`, name, years[0], items));
     }
   }
-  for (const item of panItems) {
-    const name = (item.name || '').trim();
-    groups.push(buildGroup(`pan|${item.sourceKey}|${item.vodId}`, name, item.year, [item], true));
+  for (const [name, items] of panByName) {
+    groups.push(buildGroup(`pan|${name}`, name, items.find((i) => i.year)?.year, items, true));
   }
   return groups;
 }
@@ -150,7 +150,7 @@ export function AggregatedCard({
         aria-label={`查看《${group.name}》详情${multi ? `（${group.items.length} 个来源）` : ''}`}
       >
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[96px] sm:w-[112px] aspect-[2/3] bg-chip">
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip overflow-hidden">
             <SmartImage
               url={group.pic}
               mode={imageProxyMode}
@@ -162,8 +162,8 @@ export function AggregatedCard({
             <div className="absolute inset-0 bg-gradient-to-r from-black/25 to-transparent" />
           </div>
         ) : (
-          <div className="relative flex-shrink-0 w-[72px] sm:w-[84px] bg-chip/70 border-r border-line/50 flex flex-col items-center justify-center gap-1 px-1.5 text-center">
-            <svg className="w-6 h-6 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip/70 border-r border-line/50 flex flex-col items-center justify-center gap-1.5 px-2 text-center">
+            <svg className="w-7 h-7 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -171,7 +171,7 @@ export function AggregatedCard({
                 d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z"
               />
             </svg>
-            {group.isPan && <span className="text-[10px] text-accent font-medium">网盘</span>}
+            {group.isPan && <span className="text-[10px] text-accent font-medium">网盘资源</span>}
           </div>
         )}
 
@@ -259,20 +259,20 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
     >
       <div className="flex h-full">
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[96px] sm:w-[112px] aspect-[2/3] bg-chip">
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip overflow-hidden">
             <SmartImage
               url={item.pic}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={item.name}
-              className="h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover"
               onExhausted={() => setImgFailed(true)}
             />
             <div className="absolute inset-0 bg-gradient-to-r from-black/25 to-transparent" />
           </div>
         ) : (
-          <div className="flex-shrink-0 w-[72px] sm:w-[84px] bg-chip/70 border-r border-line/50 flex items-center justify-center">
-            <svg className="w-6 h-6 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip/70 border-r border-line/50 flex items-center justify-center">
+            <svg className="w-7 h-7 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
           </div>
