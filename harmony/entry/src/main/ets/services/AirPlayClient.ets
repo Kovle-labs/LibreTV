@@ -63,6 +63,7 @@ async function probeSinglePort(host: string, port: number): Promise<string> {
       connectTimeout: 900,
       readTimeout: 900,
       usingCache: false,
+      usingProxy: false,
     });
     const code: number = res.responseCode;
     if (code >= 200 && code < 300 && typeof res.result === 'string') {
@@ -131,6 +132,7 @@ async function airplayRequest(
       connectTimeout: 5000,
       readTimeout: timeoutMs,
       usingCache: false,
+      usingProxy: false,
     });
     const code: number = res.responseCode;
     if (code < 200 || code >= 300) {

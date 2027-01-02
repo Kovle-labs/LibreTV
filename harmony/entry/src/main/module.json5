@@ -32,7 +32,8 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "backgroundModes": [
-          "audioPlayback"
+          "audioPlayback",
+          "multiDeviceConnection"
         ],
         "exported": true,
         "skills": [

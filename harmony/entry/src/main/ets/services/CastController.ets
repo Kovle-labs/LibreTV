@@ -1,5 +1,6 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { CastDevice, CastPosition, CastVolume } from '../model/CastTypes';
@@ -37,18 +38,50 @@ export class CastController {
   private relayMode: boolean = false;
   private usingAirPlay: boolean = false;
   private airplaySessionId: string = '';
+  private airplayHeartbeatTimer: number = -1;
   private context: common.UIAbilityContext | null = null;
   private backgroundTaskActive: boolean = false;
+  private cancelListenerRegistered: boolean = false;
 
   setContext(ctx: common.UIAbilityContext): void {
     this.context = ctx;
   }
 
-  /** 本地中转期间申请后台保活（音频/视频投屏场景），避免 App 切到后台被挂起导致电视断流 */
+  private startAirPlayHeartbeat(): void {
+    this.stopAirPlayHeartbeat();
+    this.airplayHeartbeatTimer = setInterval(() => {
+      const device = this.activeDevice;
+      if (device === null || !this.usingAirPlay || device.airplayUrl.length === 0) {
+        this.stopAirPlayHeartbeat();
+        return;
+      }
+      airplayGetPosition(device.airplayUrl, this.airplaySessionId).catch(() => {});
+    }, 10000);
+  }
+
+  private stopAirPlayHeartbeat(): void {
+    if (this.airplayHeartbeatTimer !== -1) {
+      clearInterval(this.airplayHeartbeatTimer);
+      this.airplayHeartbeatTimer = -1;
+    }
+  }
+
+  /** 本地中转或 AirPlay 投屏期间申请多设备/音视频后台保活，避免息屏/切后台被挂起导致电视断流 */
   private async acquireBackgroundTask(): Promise<void> {
     const ctx = this.context;
     if (ctx === null || this.backgroundTaskActive) {
       return;
+    }
+    if (!this.cancelListenerRegistered) {
+      this.cancelListenerRegistered = true;
+      try {
+        backgroundTaskManager.on('continuousTaskCancel', () => {
+          hilog.warn(0x0000, 'LibreTV', 'Background continuous task cancelled by system');
+          this.backgroundTaskActive = false;
+        });
+      } catch (e) {
+        // 忽略旧版本不支持
+      }
     }
     try {
       const info: wantAgent.WantAgentInfo = {
@@ -58,11 +91,20 @@ export class CastController {
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
       };
       const agent: WantAgent = await wantAgent.getWantAgent(info);
-      await backgroundTaskManager.startBackgroundRunning(
-        ctx,
-        backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
-        agent
-      );
+      try {
+        await backgroundTaskManager.startBackgroundRunning(
+          ctx,
+          ['audioPlayback', 'multiDeviceConnection'],
+          agent
+        );
+      } catch (multiErr) {
+        hilog.warn(0x0000, 'LibreTV', 'multi bgMode fallback: %{public}s', errorMessage(multiErr));
+        await backgroundTaskManager.startBackgroundRunning(
+          ctx,
+          backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
+          agent
+        );
+      }
       this.backgroundTaskActive = true;
     } catch (e) {
       // 后台保活申请失败不影响投屏本身，但记录日志便于真机排查
@@ -86,11 +128,74 @@ export class CastController {
     }
   }
 
+  private async loadCachedLocations(): Promise<string[]> {
+    const ctx = this.context;
+    if (ctx === null) {
+      return [];
+    }
+    try {
+      const prefs = await preferences.getPreferences(ctx, 'libretv');
+      const raw = await prefs.get('cachedCastLocations', '');
+      if (typeof raw !== 'string' || (raw as string).length === 0) {
+        return [];
+      }
+      const parsed: Object = JSON.parse(raw as string);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      const list = parsed as Array<Object>;
+      const result: string[] = [];
+      for (let i = 0; i < list.length && result.length < 8; i++) {
+        if (typeof list[i] === 'string' && (list[i] as string).length > 0) {
+          result.push(list[i] as string);
+        }
+      }
+      return result;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  private async saveCachedLocations(devices: CastDevice[]): Promise<void> {
+    const ctx = this.context;
+    if (ctx === null || devices.length === 0) {
+      return;
+    }
+    try {
+      const existing = await this.loadCachedLocations();
+      const merged: string[] = [];
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < devices.length && merged.length < 8; i++) {
+        const loc = devices[i].location;
+        if (loc.length > 0 && !seen.has(loc)) {
+          seen.add(loc);
+          merged.push(loc);
+        }
+      }
+      for (let i = 0; i < existing.length && merged.length < 8; i++) {
+        const loc = existing[i];
+        if (loc.length > 0 && !seen.has(loc)) {
+          seen.add(loc);
+          merged.push(loc);
+        }
+      }
+      const prefs = await preferences.getPreferences(ctx, 'libretv');
+      await prefs.put('cachedCastLocations', JSON.stringify(merged));
+      await prefs.flush();
+    } catch (e) {
+      // 缓存写入失败不影响投屏
+    }
+  }
+
   async discover(): Promise<CastDevice[]> {
-    const list = await discoverDevices();
+    const cachedLocations = await this.loadCachedLocations();
+    const list = await discoverDevices(2800, cachedLocations);
     this.devices.clear();
     for (let i = 0; i < list.length; i++) {
       this.devices.set(list[i].id, list[i]);
+    }
+    if (list.length > 0) {
+      await this.saveCachedLocations(list);
     }
     return list;
   }
@@ -167,13 +272,19 @@ export class CastController {
     this.relayMode = usedRelay;
     this.usingAirPlay = preferAirPlay;
     this.airplaySessionId = preferAirPlay ? sessionId : '';
-    if (usedRelay) {
+    if (preferAirPlay) {
+      this.startAirPlayHeartbeat();
+    } else {
+      this.stopAirPlayHeartbeat();
+    }
+    if (usedRelay || preferAirPlay) {
       await this.acquireBackgroundTask();
     }
     return usedRelay ? 'relay' : 'direct';
   }
 
   async stop(): Promise<void> {
+    this.stopAirPlayHeartbeat();
     const device = this.activeDevice;
     const wasAirPlay = this.usingAirPlay;
     const sessionId = this.airplaySessionId;

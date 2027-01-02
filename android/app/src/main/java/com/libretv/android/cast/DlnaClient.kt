@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.util.Locale
 
@@ -25,7 +26,7 @@ object DlnaClient {
         val bytes = envelope.toByteArray(Charsets.UTF_8)
         var conn: HttpURLConnection? = null
         try {
-            conn = (URL(controlUrl).openConnection() as HttpURLConnection).apply {
+            conn = (URL(controlUrl).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 5000

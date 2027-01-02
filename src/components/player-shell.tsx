@@ -13,7 +13,7 @@ import {
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { CONTROL_SHOW_CLASS, syncMiniProgressBar } from '@/lib/mini-progress-bar';
 import { loadCacheSettings } from '@/lib/video-cache';
-import { formatTime, hasOpenModal } from '@/lib/utils';
+import { cn, formatTime, hasOpenModal } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
   findActiveSegment,
@@ -165,6 +165,8 @@ export function PlayerShell({
   const [hint, setHint] = useState('');
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
+  // 网页全屏时抬高层级盖过顶栏；普通态用 isolate z-0 锁住 ArtPlayer 内部 z-index(60~120)，防止穿透 Drawer
+  const [webFullscreen, setWebFullscreen] = useState(false);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 始终持有最新 props/回调，避免重建播放器
@@ -752,7 +754,10 @@ export function PlayerShell({
     art.on('video:durationchange', renderSkipMarks);
     // 全屏切换 / 播放器尺寸变化会重建控件，色带随之被清掉，这里补一次重绘
     art.on('fullscreen', renderSkipMarks);
-    art.on('fullscreenWeb', renderSkipMarks);
+    art.on('fullscreenWeb', (state: boolean) => {
+      setWebFullscreen(Boolean(state));
+      renderSkipMarks();
+    });
     art.on('resize', renderSkipMarks);
 
     /**
@@ -1139,6 +1144,7 @@ export function PlayerShell({
       }
       document.removeEventListener('keydown', shortcuts);
       document.removeEventListener('visibilitychange', saveOnHide);
+      setWebFullscreen(false);
       volumeBoostRef.current?.dispose();
       volumeBoostRef.current = null;
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
@@ -1274,7 +1280,7 @@ export function PlayerShell({
   }, [adFilter]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className={cn('relative w-full h-full', webFullscreen ? 'z-[60]' : 'isolate z-0')}>
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
       {showPoster && !error && (
         <div
@@ -1313,7 +1319,7 @@ export function PlayerShell({
         </button>
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-4 text-center">
+        <div className="absolute inset-0 z-[130] flex flex-col items-center justify-center gap-3 bg-black/80 px-4 text-center">
           <p className="text-danger text-sm max-w-md">{error}</p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button

@@ -25,7 +25,7 @@ describe('buildFfmpegRemuxArgs', () => {
     expect(args[args.indexOf('-i') + 1]).toBe('http://127.0.0.1:8080/api/cast/stream?token=abc');
     expect(args.join(' ')).toContain('-c copy');
     expect(args.join(' ')).toContain('-f mpegts pipe:1');
-    expect(args.join(' ')).toContain('-readrate 1 -readrate_initial_burst 12');
+    expect(args.join(' ')).toContain('-readrate 2.5 -readrate_initial_burst 25');
     expect(args.join(' ')).toContain('-protocol_whitelist http,tcp,crypto');
     expect(args.join(' ')).toContain('-allowed_extensions ALL');
     expect(args.join(' ')).toContain('-rw_timeout 15000000');
