@@ -30,6 +30,16 @@ import {
   DESKTOP_CONTROL_HIDE_MS,
   TOUCH_CONTROL_HIDE_MS,
 } from '@/lib/control-hide';
+import {
+  INITIAL_AIRPLAY_STATE,
+  canPlayNativeHls,
+  enableAirPlayAttributes,
+  isAppleMobilePlatform,
+  shouldPreferNativeHls,
+  showAirPlayPicker,
+  subscribeAirPlayState,
+  type AirPlayState,
+} from '@/lib/airplay';
 
 /** 片段时间统一保留 1 位小数：与面板展示保持一致，避免浮点尾巴 */
 const round1 = (v: number) => Math.round(v * 10) / 10;
@@ -54,6 +64,8 @@ export interface PlayerSkipApi {
   pause(): void;
   /** 当前是否处于暂停状态 */
   isPaused(): boolean;
+  /** 唤起系统隔空播放（AirPlay）选设备面板；若当前走 hls.js 会先切到原生 HLS */
+  showAirPlay(): boolean;
 }
 
 interface PlayerShellProps {
@@ -109,6 +121,8 @@ interface PlayerShellProps {
   onNextEpisode?: () => void;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
+  /** 隔空播放（AirPlay）可用性与无线连接状态变化回调 */
+  onAirPlayChange?: (state: AirPlayState) => void;
 }
 
 export function PlayerShell({
@@ -137,6 +151,7 @@ export function PlayerShell({
   onNextEpisode,
   hasPrevEpisode,
   hasNextEpisode,
+  onAirPlayChange,
 }: PlayerShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -155,14 +170,14 @@ export function PlayerShell({
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange,
   };
 
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
@@ -188,6 +203,12 @@ export function PlayerShell({
   const lastPrefetchEnsureRef = useRef(0);
   // setupHls 可能改走代理形式，video:error 重试要用最近一次的地址
   const currentMediaUrlRef = useRef(url);
+  // 当前是否走原生 <video src>（MP4 直链或 iOS/AirPlay 原生 HLS）；为 true 时跳过 hls.js 分片预取
+  const usingNativeHlsRef = useRef(false);
+  // 原生路径直连失败后是否允许自动回退代理（用于避免 video:error 过早盖上错误遮罩）
+  const nativeProxyFallbackRef = useRef(false);
+  const nativeErrorCleanupRef = useRef<(() => void) | null>(null);
+  const airplayWirelessRef = useRef(false);
   // 本集的恢复策略实例：跨直连/代理两级重建共享计数
   const recoveryRef = useRef<PlaybackRecovery | null>(null);
   // 自然播完标记，卸载时不回写进度（避免覆盖「已看完」记录）
@@ -238,6 +259,7 @@ export function PlayerShell({
 
   // 当前集预取（episodeKey 缺省 = 关闭，见 ensure 内部 settings.enabled 判断）
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
+    if (usingNativeHlsRef.current) return;
     const p = propsRef.current;
     if (!p.episodeKey) return;
     getVideoPrefetcher().ensure({
@@ -409,25 +431,95 @@ export function PlayerShell({
   };
 
   /**
-   * 初始化/切换播放链路。HLS 走 hls.js；mp4/webm 直链走原生 video。
-   * allowProxyFallback：直连致命网络错误（CORS/防盗链/分片被拒）时，
-   * 自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
+   * 正在使用 hls.js（MSE blob:）时平滑切回原生 HLS，供 AirPlay 无线投送使用
+   * （主要覆盖 macOS Safari 桌面端触发 AirPlay 的场景）。
+   */
+  const switchToNativeForAirPlay = (video: HTMLVideoElement | null | undefined) => {
+    if (!video || !hlsRef.current || !canPlayNativeHls(video)) return;
+    const mediaUrl = currentMediaUrlRef.current;
+    if (!mediaUrl || isNativeMediaUrl(mediaUrl)) return;
+    const resumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const wasPaused = video.paused;
+    nativeErrorCleanupRef.current?.();
+    nativeErrorCleanupRef.current = null;
+    hlsRef.current.destroy();
+    hlsRef.current = null;
+    usingNativeHlsRef.current = true;
+    nativeProxyFallbackRef.current = false;
+    enableAirPlayAttributes(video);
+    video.removeAttribute('crossorigin');
+    const onLoaded = () => {
+      if (resumeAt > 1) {
+        try {
+          video.currentTime = resumeAt;
+        } catch {
+          /* 忽略 */
+        }
+      }
+      if (!wasPaused) video.play().catch(() => {});
+    };
+    video.addEventListener('loadedmetadata', onLoaded, { once: true });
+    video.src = mediaUrl;
+    video.load();
+  };
+
+  /**
+   * 初始化/切换播放链路。
+   * - mp4/webm 直链：原生 `<video>`；
+   * - iOS/iPadOS 或不支持 hls.js 或 AirPlay 无线投送中：原生 HLS（`<video src="...m3u8">`），
+   *   避免 MSE `blob:` 导致 AirPlay 无法向电视推流，且移除 `crossorigin` 防止无 CORS 头源加载失败；
+   * - 其余桌面/安卓环境：hls.js（支持广告分片过滤与 IndexedDB 预取缓存）。
+   * allowProxyFallback：直连失败时自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
    * 注意：不销毁 ArtPlayer，只重建播放链路，从而保留网页全屏等播放器状态。
    */
   const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
+    nativeErrorCleanupRef.current?.();
+    nativeErrorCleanupRef.current = null;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     currentMediaUrlRef.current = mediaUrl;
+    enableAirPlayAttributes(video);
     const triggerRestore = attachRestoreListeners(video, mediaUrl);
 
-    if (isNativeMediaUrl(mediaUrl)) {
+    const nativeMedia = isNativeMediaUrl(mediaUrl);
+    const useNativeHls =
+      !nativeMedia &&
+      shouldPreferNativeHls({
+        hlsJsSupported: Hls.isSupported(),
+        nativeHlsSupported: canPlayNativeHls(video),
+        appleMobile: isAppleMobilePlatform(),
+        wireless: airplayWirelessRef.current,
+      });
+
+    if (nativeMedia || useNativeHls) {
+      usingNativeHlsRef.current = true;
+      const canFallback = allowProxyFallback && !mediaUrl.startsWith('/api/proxy');
+      nativeProxyFallbackRef.current = canFallback;
+      // 原生 HLS / 直链不设 crossorigin：大量第三方 m3u8 CDN 未返回 ACAO 头，
+      // 带 crossOrigin="anonymous" 会被 Safari 直接拦截导致黑屏。
+      video.removeAttribute('crossorigin');
+      const onNativeError = () => {
+        video.removeEventListener('error', onNativeError);
+        nativeErrorCleanupRef.current = null;
+        if (!playbackStartedRef.current && canFallback) {
+          nativeProxyFallbackRef.current = false;
+          showHint('直连失败，改用代理重试...');
+          setupHls(video, `/api/proxy?url=${encodeURIComponent(mediaUrl)}`, false);
+        }
+      };
+      video.addEventListener('error', onNativeError);
+      nativeErrorCleanupRef.current = () => video.removeEventListener('error', onNativeError);
       video.src = mediaUrl;
       video.load();
       video.play().catch(() => {});
       return;
     }
+
+    usingNativeHlsRef.current = false;
+    nativeProxyFallbackRef.current = false;
+    video.crossOrigin = 'anonymous';
 
     const hls = new Hls(buildHlsConfig());
     hlsRef.current = hls;
@@ -582,7 +674,11 @@ export function PlayerShell({
       hotkey: false,
       theme: '#2563eb',
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
-      moreVideoAttr: { crossOrigin: 'anonymous', playsInline: true },
+      moreVideoAttr: {
+        playsInline: true,
+        'x-webkit-airplay': 'allow',
+        airplay: 'allow',
+      } as Record<string, unknown>,
       // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
       controls: [
         {
@@ -688,6 +784,32 @@ export function PlayerShell({
         }
       },
       isPaused: () => artRef.current?.video?.paused ?? true,
+      showAirPlay: () => {
+        const video = artRef.current?.video as HTMLVideoElement | undefined;
+        if (!video) return false;
+        switchToNativeForAirPlay(video);
+        return showAirPlayPicker(video);
+      },
+    });
+
+    // 隔空播放（AirPlay）监听：同步可用/连接状态，并在无线投送激活时确保走原生 HLS
+    const unsubscribeAirPlay = subscribeAirPlayState(art.video, (state) => {
+      const prevWireless = airplayWirelessRef.current;
+      airplayWirelessRef.current = state.wireless;
+      if (!prevWireless && state.wireless) {
+        switchToNativeForAirPlay(art.video);
+        showHint('已连接隔空播放 (AirPlay)');
+      } else if (prevWireless && !state.wireless) {
+        showHint('已断开隔空播放');
+      }
+      const airplayCtrl = art.controls?.airplay as HTMLElement | undefined;
+      if (airplayCtrl) {
+        airplayCtrl.style.color = state.wireless ? '#2563eb' : '';
+      }
+      propsRef.current.onAirPlayChange?.(state);
+    });
+    art.on('airplay', () => {
+      switchToNativeForAirPlay(art.video);
     });
 
     /**
@@ -724,6 +846,10 @@ export function PlayerShell({
     });
     art.on('video:error', () => {
       mediaHealthyRef.current = false;
+      // 原生路径直连失败正由 onNativeError 切到 /api/proxy 重试，不提前盖上错误遮罩
+      if (usingNativeHlsRef.current && nativeProxyFallbackRef.current && !playbackStartedRef.current) {
+        return;
+      }
       // 起播阶段的 video 元素级错误（MSE/解码偶发失败）：重建一次播放链路自愈，
       // 而不是直接钉死错误遮罩——重建后视频轨重新 append，黑屏有声即可解除
       if (!playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
@@ -1000,6 +1126,11 @@ export function PlayerShell({
       if (controlHideTimer) clearTimeout(controlHideTimer);
       restoreCleanupRef.current?.();
       restoreCleanupRef.current = null;
+      nativeErrorCleanupRef.current?.();
+      nativeErrorCleanupRef.current = null;
+      unsubscribeAirPlay();
+      airplayWirelessRef.current = false;
+      propsRef.current.onAirPlayChange?.(INITIAL_AIRPLAY_STATE);
       Artplayer.CONTROL_HIDE_TIME = ART_DEFAULT_CONTROL_HIDE_MS;
       hlsRef.current?.destroy();
       hlsRef.current = null;

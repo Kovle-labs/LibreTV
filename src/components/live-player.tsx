@@ -7,6 +7,16 @@ import { Spinner } from './states';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
+import {
+  INITIAL_AIRPLAY_STATE,
+  canPlayNativeHls,
+  enableAirPlayAttributes,
+  isAppleMobilePlatform,
+  shouldPreferNativeHls,
+  showAirPlayPicker,
+  subscribeAirPlayState,
+  type AirPlayState,
+} from '@/lib/airplay';
 
 /**
  * 直播播放器：与点播 player-shell 完全独立。
@@ -51,9 +61,21 @@ interface LivePlayerProps {
   onNextChannel?: () => void;
   /** 音量放大（Web Audio 增益链）：默认关闭，关闭时完全不接入音频链路 */
   volumeBoost: boolean;
+  /** 隔空播放（AirPlay）可用性与无线连接状态变化回调 */
+  onAirPlayChange?: (state: AirPlayState) => void;
+  /** 暴露唤起系统 AirPlay 面板的触发器，供页面工具栏按钮调用 */
+  onAirPlayTriggerReady?: (trigger: (() => boolean) | null) => void;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoost }: LivePlayerProps) {
+export function LivePlayer({
+  url,
+  title,
+  onPrevChannel,
+  onNextChannel,
+  volumeBoost,
+  onAirPlayChange,
+  onAirPlayTriggerReady,
+}: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -76,6 +98,11 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
   // 创建实例的 effect 不依赖 volumeBoost（换台才重建），起播回调靠这个 ref 读最新设置
   const volumeBoostSettingRef = useRef(volumeBoost);
   volumeBoostSettingRef.current = volumeBoost;
+  const onAirPlayChangeRef = useRef(onAirPlayChange);
+  onAirPlayChangeRef.current = onAirPlayChange;
+  const onAirPlayTriggerReadyRef = useRef(onAirPlayTriggerReady);
+  onAirPlayTriggerReadyRef.current = onAirPlayTriggerReady;
+  const airplayWirelessRef = useRef(false);
 
   // url 变化即换台：显示频道名 2.5s
   useEffect(() => {
@@ -103,6 +130,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     let playbackStarted = false;
     let disposed = false;
     let destroyed = false;
+    let activeMediaUrl = url;
     /** 原生播放注册的 error 监听清理函数（切台/销毁时调用） */
     let nativeCleanup: (() => void) | null = null;
 
@@ -145,14 +173,42 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       };
       video.addEventListener('error', onError);
       nativeCleanup = () => video.removeEventListener('error', onError);
+      activeMediaUrl = mediaUrl;
+      enableAirPlayAttributes(video);
+      video.removeAttribute('crossorigin');
       video.src = mediaUrl;
       video.load();
       video.play().catch(() => {});
     };
 
+    /** macOS Safari 等桌面端从 hls.js 平滑切回原生 HLS 以支持 AirPlay 推流 */
+    const switchToNativeForAirPlay = (video: HTMLVideoElement | null | undefined) => {
+      if (!video || !hlsRef.current || !canPlayNativeHls(video)) return;
+      if (isFlvUrl(activeMediaUrl)) return;
+      setupNative(video, activeMediaUrl, !activeMediaUrl.startsWith(STREAM_PROXY_PREFIX));
+    };
+
     /** HLS 直播参数：小缓冲、快速追帧；与点播（大缓冲、进度恢复）刻意区分 */
     const setupHls = (video: HTMLVideoElement, mediaUrl: string, stage: 'direct' | 'proxy') => {
       cleanupEngines();
+      activeMediaUrl = mediaUrl;
+      enableAirPlayAttributes(video);
+      if (
+        shouldPreferNativeHls({
+          hlsJsSupported: Hls.isSupported(),
+          nativeHlsSupported: canPlayNativeHls(video),
+          appleMobile: isAppleMobilePlatform(),
+          wireless: airplayWirelessRef.current,
+        })
+      ) {
+        setupNative(
+          video,
+          mediaUrl,
+          stage === 'direct',
+          '直播流加载失败，可能该频道已失效，请尝试其他频道'
+        );
+        return;
+      }
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
       const hlsConfig: Partial<HlsConfig> = {
@@ -329,7 +385,11 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       theme: '#2563eb',
       controls,
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
-      moreVideoAttr: { playsInline: true },
+      moreVideoAttr: {
+        playsInline: true,
+        'x-webkit-airplay': 'allow',
+        airplay: 'allow',
+      } as Record<string, unknown>,
       customType: {
         m3u8: (video: HTMLVideoElement) => {
           setupHls(video, url, 'direct');
@@ -343,6 +403,30 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       },
     });
     artRef.current = art;
+    const unsubscribeAirPlay = subscribeAirPlayState(art.video, (state) => {
+      const prevWireless = airplayWirelessRef.current;
+      airplayWirelessRef.current = state.wireless;
+      if (!prevWireless && state.wireless) {
+        switchToNativeForAirPlay(art.video);
+        showHint('已连接隔空播放 (AirPlay)');
+      } else if (prevWireless && !state.wireless) {
+        showHint('已断开隔空播放');
+      }
+      const airplayCtrl = art.controls?.airplay as HTMLElement | undefined;
+      if (airplayCtrl) {
+        airplayCtrl.style.color = state.wireless ? '#2563eb' : '';
+      }
+      onAirPlayChangeRef.current?.(state);
+    });
+    art.on('airplay', () => {
+      switchToNativeForAirPlay(art.video);
+    });
+    onAirPlayTriggerReadyRef.current?.(() => {
+      const video = artRef.current?.video as HTMLVideoElement | undefined;
+      if (!video) return false;
+      switchToNativeForAirPlay(video);
+      return showAirPlayPicker(video);
+    });
     art.on('video:loadedmetadata', () => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -384,6 +468,10 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       clearTimeout(startTimer);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       cleanupEngines();
+      unsubscribeAirPlay();
+      airplayWirelessRef.current = false;
+      onAirPlayTriggerReadyRef.current?.(null);
+      onAirPlayChangeRef.current?.(INITIAL_AIRPLAY_STATE);
       volumeBoostRef.current?.dispose();
       volumeBoostRef.current = null;
       art.destroy();

@@ -30,6 +30,8 @@ import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
 import { CastButton } from '@/components/cast-button';
+import { AirPlayButton } from '@/components/airplay-button';
+import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -83,6 +85,7 @@ function WatchContent() {
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
+  const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
@@ -391,6 +394,10 @@ function WatchContent() {
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <AirPlayButton
+              state={airplayState}
+              onTrigger={() => playerApiRef.current?.showAirPlay?.() ?? false}
+            />
             <CastButton
               url={isPanMode && panStream?.headers?.Cookie ? panStream.directUrl : currentUrl}
               title={videoTitle}
@@ -448,6 +455,7 @@ function WatchContent() {
                   pendingStart={pendingStart}
                   onPendingStart={setPendingStart}
                   onPlayerApi={(api) => { playerApiRef.current = api; }}
+                  onAirPlayChange={setAirplayState}
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
                   nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
