@@ -69,7 +69,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function ThemeToggle() {
   const { theme, resolved, setTheme } = useTheme();
   const next: ThemeChoice = theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light';
-  const label = theme === 'system' ? '跟随系统（当前深色）' : theme === 'dark' ? '深色' : '浅色';
+  const label =
+    theme === 'system'
+      ? `跟随系统（当前${resolved === 'dark' ? '深色' : '浅色'}）`
+      : theme === 'dark'
+        ? '深色'
+        : '浅色';
   const nextLabel = next === 'light' ? '浅色' : next === 'dark' ? '深色' : '跟随系统';
 
   return (
@@ -93,5 +98,42 @@ export function ThemeToggle() {
         </svg>
       )}
     </button>
+  );
+}
+
+/** 三选一主题分段控件（浅色 / 深色 / 跟随系统）：在菜单与移动端中比三态循环按钮更直观 */
+export function ThemeSegmentedControl() {
+  const { theme, setTheme } = useTheme();
+  const options: { value: ThemeChoice; label: string }[] = [
+    { value: 'light', label: '浅色' },
+    { value: 'dark', label: '深色' },
+    { value: 'system', label: '跟随系统' },
+  ];
+  return (
+    <div
+      role="radiogroup"
+      aria-label="外观主题"
+      className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs"
+    >
+      {options.map((opt) => {
+        const active = theme === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => setTheme(opt.value)}
+            className={
+              active
+                ? 'px-2.5 py-1 rounded-md bg-accent text-on-accent font-medium transition-colors'
+                : 'px-2.5 py-1 rounded-md text-muted hover:text-content transition-colors'
+            }
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }

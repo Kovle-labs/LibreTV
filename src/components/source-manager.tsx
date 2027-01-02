@@ -943,6 +943,7 @@ function SourceSubscriptions() {
   // 每个订阅独立的同步状态，允许多个订阅并行同步（此前单值状态会串台）
   const [syncing, setSyncing] = useState<Set<string>>(new Set());
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [confirmPublish, setConfirmPublish] = useState(false);
 
   const sync = async (url: string) => {
     setSyncing((prev) => new Set(prev).add(url));
@@ -1132,11 +1133,11 @@ function SourceSubscriptions() {
             </button>
             <button
               className="btn-ghost btn-sm"
-              onClick={() => void publish()}
+              onClick={() => setConfirmPublish(true)}
               disabled={publishing}
               title="把当前已勾选启用的源上传到公开粘贴板，生成可直接订阅的链接"
             >
-              {publishing ? '发布中…' : '发布为链接'}
+              {publishing ? '发布中…' : '公开分享'}
             </button>
           </div>
         }
@@ -1308,6 +1309,19 @@ function SourceSubscriptions() {
           })}
         </ul>
       )}
+
+      {/* 重操作：公开分享会把已启用源地址发往第三方公开粘贴板，先确认并说明范围 */}
+      <ConfirmDialog
+        open={confirmPublish}
+        title="公开分享当前启用的源？"
+        message={`将把当前已勾选的 ${store.selectedKeys.length} 个点播源和 ${store.liveSelectedUrls.length} 个直播源地址上传到第三方公开粘贴板，生成任何人可读的订阅链接。请确认不含私有或带密钥的地址。`}
+        confirmLabel="确认公开分享"
+        onCancel={() => setConfirmPublish(false)}
+        onConfirm={() => {
+          setConfirmPublish(false);
+          void publish();
+        }}
+      />
 
       {/* 重操作：删除订阅会级联移除其导入的源，先确认并说明影响面 */}
       <ConfirmDialog

@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
@@ -23,7 +24,7 @@ import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
-import { cn } from '@/lib/utils';
+import { cn, hasOpenModal } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
 
 /**
@@ -51,7 +52,14 @@ function LiveContent() {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const volumeBoost = useAppStore((s) => s.volumeBoost);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const { verified } = useAuth();
+  const { checked, verified, setupRequired, openLogin } = useAuth();
+  const autoLoginOpenedRef = useRef(false);
+  useEffect(() => {
+    if (checked && !verified && !autoLoginOpenedRef.current) {
+      autoLoginOpenedRef.current = true;
+      openLogin();
+    }
+  }, [checked, verified, openLogin]);
   const [copied, setCopied] = useState(false);
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
@@ -178,12 +186,13 @@ function LiveContent() {
   }, [selectChannel]);
 
   // 全局键盘：↑↓ 直接切台，Backspace 切回上一个频道。
-  // 输入框/列表光标导航场景让位（列表聚焦时由列表内 ↑↓ 管理光标）
+  // 存在模态弹窗（设置、历史、登录）或输入框/列表聚焦时让位
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const isChannelKey = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Backspace';
       if (!isChannelKey) return;
       if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (hasOpenModal()) return;
       const target = e.target as HTMLElement | null;
       if (target) {
         if (target.isContentEditable) return;
@@ -212,8 +221,36 @@ function LiveContent() {
     return (
       <div className="min-h-screen flex flex-col">
         <Header />
-        <div className="flex-1 flex items-center justify-center">
-          <p className="text-faint text-sm">等待访问验证...</p>
+        <div className="flex-1 flex items-center justify-center px-4">
+          <div className="text-center max-w-sm space-y-3">
+            {!checked ? (
+              <div className="flex flex-col items-center gap-2">
+                <Spinner size="md" />
+                <p className="text-faint text-sm">正在检查访问权限...</p>
+              </div>
+            ) : (
+              <>
+                <h1 className="text-content font-medium">
+                  {setupRequired ? '服务尚未配置访问密码' : '需要验证后才能观看直播'}
+                </h1>
+                <p className="text-sm text-muted leading-relaxed">
+                  {setupRequired
+                    ? '管理员需在部署配置中设置 PASSWORD 环境变量后才能使用本服务。'
+                    : '请输入访问密码以继续访问直播，或返回首页。'}
+                </p>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  {!setupRequired && (
+                    <button type="button" className="btn-primary btn-sm" onClick={openLogin}>
+                      输入密码
+                    </button>
+                  )}
+                  <Link href="/" className="btn-ghost btn-sm">
+                    返回首页
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -221,10 +258,12 @@ function LiveContent() {
 
   const logo = currentChannel?.logo;
   const isFavorite = currentChannel ? liveFavorites.includes(currentChannel.url) : false;
+  // 手机端未选频道时直接在播放器下方铺开频道列表，选台后再收进「频道」抽屉
+  const inlineMobileList = !currentUrl && channels.length > 0;
 
   return (
     <div className="min-h-screen flex flex-col">
-      <Header showSearch />
+      <Header />
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* 主栏：播放器 + 信息条 + 节目单 */}
@@ -243,16 +282,21 @@ function LiveContent() {
                   }}
                 />
               ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black">
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black px-4 text-center">
                   <span className="live-dot" />
                   <p className="text-white/60 text-sm">
-                    {sources.length === 0
-                      ? liveEnvSources.length + liveSubscriptions.length > 0
+                    {sources.length === 0 ? (
+                      liveEnvSources.length + liveSubscriptions.length > 0
                         ? '所有直播源均已停用，请在设置中勾选启用'
                         : '请先在设置中添加直播源（M3U 订阅）'
-                      : playlistsQuery.isLoading
-                        ? '频道列表加载中...'
-                        : '从右侧选择一个频道开始观看'}
+                    ) : playlistsQuery.isLoading ? (
+                      '频道列表加载中...'
+                    ) : (
+                      <>
+                        <span className="hidden lg:inline">从右侧选择一个频道开始观看</span>
+                        <span className="lg:hidden">从下方选择一个频道开始观看</span>
+                      </>
+                    )}
                   </p>
                 </div>
               )}
@@ -399,8 +443,8 @@ function LiveContent() {
               </div>
             )}
 
-            {/* 节目单 */}
-            {currentChannel && (
+            {/* 节目单：仅当该频道配置了 EPG 元数据时展示，避免空白占位块 */}
+            {currentChannel && (currentChannel.epg || currentChannel.tvgId) && (
               <section className="bg-surface-raised border border-line rounded-lg p-3 mt-3">
                 <h2 className="text-sm font-semibold text-content mb-2.5">节目单</h2>
                 <LiveEpgPanel epgUrl={currentChannel.epg} tvgId={currentChannel.tvgId} />
@@ -408,8 +452,8 @@ function LiveContent() {
             )}
           </div>
 
-          {/* 移动端抽屉遮罩 */}
-          {listOpen && (
+          {/* 移动端抽屉遮罩（仅在以浮层形态打开时出现） */}
+          {listOpen && !inlineMobileList && (
             <div
               className="fixed inset-0 z-30 bg-black/50 lg:hidden"
               aria-hidden="true"
@@ -417,28 +461,34 @@ function LiveContent() {
             />
           )}
 
-          {/* 侧栏：桌面常驻 sticky；移动端底部抽屉 */}
+          {/* 侧栏：桌面常驻 sticky；移动端未选台时直出在下方，播放后收进底部抽屉 */}
           <aside
             className={cn(
               'bg-surface-raised border border-line flex-col overflow-hidden',
-              'fixed inset-x-0 bottom-0 z-40 h-[75vh] rounded-t-2xl shadow-2xl',
-              listOpen ? 'flex' : 'hidden',
-              'lg:sticky lg:top-20 lg:flex lg:h-[calc(100vh-6.5rem)] lg:rounded-xl lg:shadow-none'
+              inlineMobileList
+                ? 'flex h-[60vh] rounded-xl'
+                : cn(
+                    'fixed inset-x-0 bottom-0 z-40 h-[75vh] rounded-t-2xl shadow-2xl',
+                    listOpen ? 'flex' : 'hidden'
+                  ),
+              'lg:static lg:sticky lg:top-20 lg:flex lg:h-[calc(100vh-6.5rem)] lg:rounded-xl lg:shadow-none'
             )}
           >
-            {/* 抽屉把手栏（仅移动端） */}
-            <div className="flex items-center justify-between px-3 pt-3 pb-1 shrink-0 lg:hidden">
-              <span className="text-sm font-semibold text-content">频道列表</span>
-              <button
-                className="rounded-md p-1.5 text-muted hover:text-content hover:bg-hover transition-colors"
-                aria-label="关闭频道列表"
-                onClick={() => setListOpen(false)}
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
+            {/* 抽屉把手栏（仅移动端浮层形态显示） */}
+            {!inlineMobileList && (
+              <div className="flex items-center justify-between px-3 pt-3 pb-1 shrink-0 lg:hidden">
+                <span className="text-sm font-semibold text-content">频道列表</span>
+                <button
+                  className="rounded-md p-1.5 text-muted hover:text-content hover:bg-hover transition-colors"
+                  aria-label="关闭频道列表"
+                  onClick={() => setListOpen(false)}
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+            )}
             <div className="flex-1 min-h-0 flex flex-col">
               {playlistsQuery.isLoading && channels.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center">
@@ -466,8 +516,8 @@ function LiveContent() {
           </aside>
         </div>
 
-        {/* 移动端呼出频道列表的悬浮按钮 */}
-        {!listOpen && channels.length > 0 && (
+        {/* 移动端呼出频道列表的悬浮按钮（播放中才出现；未选台时列表已直出） */}
+        {!listOpen && !inlineMobileList && channels.length > 0 && (
           <button
             className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm text-on-accent shadow-lg lg:hidden"
             onClick={() => setListOpen(true)}

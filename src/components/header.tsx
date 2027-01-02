@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { ThemeToggle } from './theme';
+import { ThemeSegmentedControl, ThemeToggle } from './theme';
 import { SourceManagerDrawer } from './source-manager';
 import { HistoryPanel } from './history-panel';
 import { requestShowDownloadManager } from './download-manager';
@@ -104,6 +104,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 桌面 / 平板：完整导航 */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
+            <HeaderLink href="/" active={pathname === '/'}>
+              点播
+            </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
@@ -122,9 +125,17 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             </IconButton>
           </nav>
 
-          {/* 手机：设置直接露出（最常用），其余收进汉堡菜单 */}
+          {/* 手机：观看历史与设置直接露出（最常用），其余收进浮层菜单 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
-            {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
+            <IconButton
+              label="观看历史"
+              onClick={() => {
+                closeMenu();
+                setHistoryOpen(true);
+              }}
+            >
+              <Icon name="clock" />
+            </IconButton>
             <IconButton
               label="设置"
               onClick={() => {
@@ -144,44 +155,44 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           </div>
         </div>
 
-        {/* 手机折叠菜单：链接 + 次要操作；点任一项后自动收起 */}
+        {/* 手机浮层菜单：absolute 覆盖在内容上方，展开/收起绝不推动下方搜索框 */}
         {menuOpen && (
-          <nav
-            aria-label="主菜单"
-            className="sm:hidden border-t border-line bg-surface/95 backdrop-blur px-3 py-2 pb-[calc(0.5rem_+_env(safe-area-inset-bottom))] animate-fade-in"
-          >
-            {/* 直播页顶栏有搜索框（<sm 隐藏）：这里补一个入口，进了直播页再搜频道 */}
-            <div className="grid grid-cols-2 gap-1.5">
-              <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
-                直播
-              </MenuRow>
-              <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
-                关于
-              </MenuRow>
-              <MenuAction
-                icon="clock"
-                onClick={() => {
-                  closeMenu();
-                  setHistoryOpen(true);
-                }}
-              >
-                观看历史
-              </MenuAction>
-              <MenuAction
-                icon="download"
-                onClick={() => {
-                  closeMenu();
-                  requestShowDownloadManager();
-                }}
-              >
-                下载管理
-              </MenuAction>
-            </div>
-            <div className="mt-1.5 flex items-center justify-between rounded-lg bg-chip px-3 py-2">
-              <span className="text-xs text-muted">外观主题</span>
-              <ThemeToggle />
-            </div>
-          </nav>
+          <>
+            <div
+              className="fixed inset-0 top-14 z-30 bg-black/30 sm:hidden"
+              aria-hidden="true"
+              onClick={closeMenu}
+            />
+            <nav
+              aria-label="主菜单"
+              className="sm:hidden absolute inset-x-0 top-full z-40 border-b border-line bg-surface/95 backdrop-blur shadow-xl px-3 py-2.5 animate-fade-in"
+            >
+              <div className="grid grid-cols-2 gap-1.5">
+                <MenuRow href="/" active={pathname === '/'} icon="home" onNavigate={closeMenu}>
+                  点播首页
+                </MenuRow>
+                <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
+                  直播
+                </MenuRow>
+                <MenuAction
+                  icon="download"
+                  onClick={() => {
+                    closeMenu();
+                    requestShowDownloadManager();
+                  }}
+                >
+                  下载管理
+                </MenuAction>
+                <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
+                  关于
+                </MenuRow>
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-chip px-3 py-2">
+                <span className="text-xs text-muted">外观主题</span>
+                <ThemeSegmentedControl />
+              </div>
+            </nav>
+          </>
         )}
       </header>
 

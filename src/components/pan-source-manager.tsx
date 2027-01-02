@@ -284,56 +284,9 @@ export function PanSourceManager() {
           </button>
         </div>
 
-        <div className="space-y-2">
-          <div className="relative">
-            <input
-              type={showCookie ? 'text' : 'password'}
-              value={cookie}
-              onChange={(e) => setCookie(e.target.value)}
-              placeholder="从 pan.quark.cn 浏览器请求头复制 Cookie"
-              className="input pr-16 font-mono text-xs"
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <button
-              type="button"
-              onClick={() => setShowCookie((v) => !v)}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted hover:text-content px-1.5 py-0.5"
-            >
-              {showCookie ? '隐藏' : '显示'}
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <label className="text-xs text-muted flex items-center gap-2">
-              <span>临时目录保留上限（LibreTV_Temp）</span>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={maxTempFiles}
-                onChange={(e) => setMaxTempFiles(e.target.value)}
-                className="input w-16 py-1 text-center text-xs"
-              />
-              <span>个文件</span>
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <div className="text-xs">
-              <p className="text-content">Web 浏览器内直接播放（服务端代理 HLS）</p>
-              <p className="text-[11px] text-faint">
-                夸克 CDN 强校验 Cookie/CORS，开启后浏览器可直接播；小带宽云服务器可关闭以 0 流量（仅用外部播放器）
-              </p>
-            </div>
-            <Switch
-              checked={quarkAccount?.webProxyEnabled !== false}
-              onChange={(checked) => store.setPanAccount('quark', { webProxyEnabled: checked })}
-              label="Web 浏览器内直接播放"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="space-y-3">
+          {/* 主操作：扫码登录直接放在最前，大多数用户一步到位 */}
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               className="btn-primary btn-sm"
@@ -345,18 +298,10 @@ export function PanSourceManager() {
             <button
               type="button"
               className="btn-ghost btn-sm"
-              disabled={savingShared}
-              onClick={handleSaveQuark}
-            >
-              {cookieScope === 'shared' ? '保存为全站共享' : '保存为仅自己用'}
-            </button>
-            <button
-              type="button"
-              className="btn-ghost btn-sm"
               disabled={verifying}
               onClick={handleVerifyQuark}
             >
-              {verifying ? <Spinner size="sm" /> : '验证 Cookie'}
+              {verifying ? <Spinner size="sm" /> : '验证账号状态'}
             </button>
           </div>
 
@@ -407,6 +352,74 @@ export function PanSourceManager() {
               )}
             </div>
           )}
+
+          {/* 高级设置折叠：手填 Cookie、临时目录上限、服务端代理开关 */}
+          <details className="rounded-lg border border-line bg-chip/40 p-3 text-xs">
+            <summary className="cursor-pointer select-none font-medium text-muted hover:text-content">
+              高级设置（手填 Cookie · 临时目录 · 播放代理）
+            </summary>
+            <div className="mt-3 space-y-3">
+              <div className="space-y-1.5">
+                <div className="relative">
+                  <input
+                    type={showCookie ? 'text' : 'password'}
+                    value={cookie}
+                    onChange={(e) => setCookie(e.target.value)}
+                    placeholder="从 pan.quark.cn 浏览器请求头复制 Cookie"
+                    className="input pr-16 font-mono text-xs"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCookie((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted hover:text-content px-1.5 py-0.5"
+                  >
+                    {showCookie ? '隐藏' : '显示'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    disabled={savingShared}
+                    onClick={handleSaveQuark}
+                  >
+                    {cookieScope === 'shared' ? '保存 Cookie 为全站共享' : '保存 Cookie 为仅自己用'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-xs text-muted flex items-center gap-2">
+                  <span>临时目录保留上限（LibreTV_Temp）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={maxTempFiles}
+                    onChange={(e) => setMaxTempFiles(e.target.value)}
+                    className="input w-16 py-1 text-center text-xs"
+                  />
+                  <span>个文件</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-1 border-t border-line/60">
+                <div className="text-xs">
+                  <p className="text-content">Web 浏览器内直接播放（服务端代理 HLS）</p>
+                  <p className="text-[11px] text-faint">
+                    夸克 CDN 强校验 Cookie/CORS，开启后浏览器可直接播；小带宽云服务器可关闭以 0 流量（仅用外部播放器）
+                  </p>
+                </div>
+                <Switch
+                  checked={quarkAccount?.webProxyEnabled !== false}
+                  onChange={(checked) => store.setPanAccount('quark', { webProxyEnabled: checked })}
+                  label="Web 浏览器内直接播放"
+                />
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
