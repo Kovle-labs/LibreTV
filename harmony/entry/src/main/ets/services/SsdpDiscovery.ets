@@ -2,6 +2,7 @@ import { socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { CastDevice } from '../model/CastTypes';
 import { extractXmlTag, httpGetText, sleep } from './NetUtils';
+import { probeAirPlayForLocation } from './AirPlayClient';
 
 /**
  * SSDP 发现局域网内的 DLNA MediaRenderer：
@@ -93,12 +94,14 @@ async function resolveDevice(entry: SsdpResponse): Promise<CastDevice | null> {
   const udn = extractXmlTag(xml, 'UDN');
   const id = udn.length > 0 ? udn : (entry.usn.length > 0 ? entry.usn : entry.location);
   const name = friendlyName.length > 0 ? friendlyName : 'DLNA 电视';
+  const airplayUrl = await probeAirPlayForLocation(entry.location);
   return {
     id: id,
     name: name,
     controlUrl: controlUrl,
     renderingControlUrl: renderingControlUrl,
     location: entry.location,
+    airplayUrl: airplayUrl,
   };
 }
 

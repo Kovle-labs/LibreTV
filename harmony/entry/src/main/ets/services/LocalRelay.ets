@@ -17,6 +17,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 interface RelayHttpRequest {
   method: string;
   path: string;
+  query: string;
+  host: string;
   range: string;
 }
 
@@ -95,23 +97,119 @@ function parseRelayRequest(text: string): RelayHttpRequest {
   const first = lines.length > 0 ? lines[0] : '';
   const parts = first.split(' ');
   const method = parts.length > 0 ? parts[0].toUpperCase() : 'GET';
-  let path = parts.length > 1 ? parts[1] : '';
-  const q = path.indexOf('?');
+  let rawUrl = parts.length > 1 ? parts[1] : '';
+  let path = rawUrl;
+  let query = '';
+  const q = rawUrl.indexOf('?');
   if (q >= 0) {
-    path = path.slice(0, q);
+    path = rawUrl.slice(0, q);
+    query = rawUrl.slice(q + 1);
   }
   let range = '';
+  let host = '';
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     const idx = line.indexOf(':');
     if (idx <= 0) {
       continue;
     }
-    if (line.slice(0, idx).trim().toLowerCase() === 'range') {
-      range = line.slice(idx + 1).trim();
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const val = line.slice(idx + 1).trim();
+    if (key === 'range') {
+      range = val;
+    } else if (key === 'host') {
+      host = val;
     }
   }
-  return { method: method, path: path, range: range };
+  return { method: method, path: path, query: query, host: host, range: range };
+}
+
+function getQueryParam(query: string, name: string): string {
+  if (query.length === 0) {
+    return '';
+  }
+  const pairs = query.split('&');
+  for (let i = 0; i < pairs.length; i++) {
+    const eq = pairs[i].indexOf('=');
+    const k = eq >= 0 ? pairs[i].slice(0, eq) : pairs[i];
+    if (k === name) {
+      const rawVal = eq >= 0 ? pairs[i].slice(eq + 1) : '';
+      try {
+        return decodeURIComponent(rawVal);
+      } catch (e) {
+        return rawVal;
+      }
+    }
+  }
+  return '';
+}
+
+function resolveHlsRelativeUrl(baseUrl: string, rel: string): string {
+  const trimmed = rel.trim();
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  const schemeIdx = baseUrl.indexOf('://');
+  if (schemeIdx < 0) {
+    return trimmed;
+  }
+  const scheme = baseUrl.slice(0, schemeIdx + 3);
+  if (trimmed.startsWith('//')) {
+    return baseUrl.slice(0, schemeIdx + 1) + trimmed;
+  }
+  const hostStart = schemeIdx + 3;
+  const pathStart = baseUrl.indexOf('/', hostStart);
+  const origin = pathStart >= 0 ? baseUrl.slice(0, pathStart) : baseUrl;
+  if (trimmed.startsWith('/')) {
+    return origin + trimmed;
+  }
+  let cleanBase = baseUrl;
+  const qIdx = cleanBase.indexOf('?');
+  if (qIdx >= 0) {
+    cleanBase = cleanBase.slice(0, qIdx);
+  }
+  const hIdx = cleanBase.indexOf('#');
+  if (hIdx >= 0) {
+    cleanBase = cleanBase.slice(0, hIdx);
+  }
+  const lastSlash = cleanBase.lastIndexOf('/');
+  const dir = lastSlash >= hostStart ? cleanBase.slice(0, lastSlash + 1) : origin + '/';
+  return dir + trimmed;
+}
+
+function rewriteHlsPlaylist(
+  playlist: string,
+  baseUrl: string,
+  segBaseUrl: string,
+  allowedUrls: Set<string>
+): string {
+  const register = (absUrl: string): string => {
+    if (allowedUrls.size < 8000) {
+      allowedUrls.add(absUrl);
+    }
+    return segBaseUrl + '?u=' + encodeURIComponent(absUrl);
+  };
+  const lines = playlist.split(/\r?\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      out.push(line);
+      continue;
+    }
+    if (trimmed.startsWith('#')) {
+      const rewrittenTag = line.replace(/URI="([^"]+)"/g, (_m: string, uri: string): string => {
+        const abs = resolveHlsRelativeUrl(baseUrl, uri);
+        return 'URI="' + register(abs) + '"';
+      });
+      out.push(rewrittenTag);
+      continue;
+    }
+    const abs = resolveHlsRelativeUrl(baseUrl, trimmed);
+    out.push(register(abs));
+  }
+  return out.join('\n');
 }
 
 function toHeaderRecord(obj: Object): Record<string, Object> {
@@ -145,8 +243,12 @@ function readHeader(headers: Record<string, Object>, name: string): string {
 export class LocalRelay {
   private server: socket.TCPSocketServer | null = null;
   private port: number = 0;
+  private lanIp: string = '';
   private pathId: string = '';
   private relayPath: string = '';
+  private hlsSegPath: string = '';
+  private isHlsMode: boolean = false;
+  private allowedHlsUrls: Set<string> = new Set<string>();
   private targetUrl: string = '';
   private contentType: string = '';
   private customHeaders: Record<string, string> = {};
@@ -159,6 +261,7 @@ export class LocalRelay {
   }
 
   getLocalUrl(ip: string): string {
+    this.lanIp = ip;
     return 'http://' + ip + ':' + this.port + this.relayPath;
   }
 
@@ -176,12 +279,22 @@ export class LocalRelay {
     }
     this.pathId = util.generateRandomUUID(true).replace(/-/g, '');
     const lowerCt = contentType.toLowerCase();
-    const ext = lowerCt.indexOf('matroska') >= 0
-      ? '.mkv'
-      : lowerCt.indexOf('mp4') >= 0
-        ? '.mp4'
-        : '.ts';
-    this.relayPath = '/r/' + this.pathId + ext;
+    const lowerUrl = url.toLowerCase();
+    this.isHlsMode = lowerCt.indexOf('mpegurl') >= 0 || lowerUrl.indexOf('.m3u8') >= 0;
+    this.allowedHlsUrls.clear();
+    if (this.isHlsMode) {
+      this.relayPath = '/r/' + this.pathId + '/index.m3u8';
+      this.hlsSegPath = '/r/' + this.pathId + '/s';
+      this.allowedHlsUrls.add(url);
+    } else {
+      const ext = lowerCt.indexOf('matroska') >= 0
+        ? '.mkv'
+        : lowerCt.indexOf('mp4') >= 0
+          ? '.mp4'
+          : '.ts';
+      this.relayPath = '/r/' + this.pathId + ext;
+      this.hlsSegPath = '';
+    }
 
     const server = socket.constructTCPSocketServerInstance();
     await server.listen({ address: '0.0.0.0', port: 0, family: 1 });
@@ -203,8 +316,12 @@ export class LocalRelay {
     const server = this.server;
     this.server = null;
     this.port = 0;
+    this.lanIp = '';
     this.pathId = '';
     this.relayPath = '';
+    this.hlsSegPath = '';
+    this.isHlsMode = false;
+    this.allowedHlsUrls.clear();
     this.probedMedia = null;
     this.customHeaders = {};
     const reqs: http.HttpRequest[] = Array.from(this.requests.values());
@@ -727,6 +844,128 @@ export class LocalRelay {
       closeConnection();
     };
 
+    /**
+     * 本地 HLS 中继（0 云流量）：
+     * - 拉取夸克等网盘 m3u8 清单（附带 Cookie/UA/Referer），把分片与密钥 URI 改写为本机局域网地址；
+     * - 电视回连拉取 TS/fMP4 分片时校验白名单并附带请求头与 Range 透传。
+     */
+    const handleHlsProxyRequest = async (req: RelayHttpRequest): Promise<void> => {
+      let target = '';
+      if (req.path === this.relayPath) {
+        target = this.targetUrl;
+      } else if (this.hlsSegPath.length > 0 && req.path === this.hlsSegPath) {
+        const candidate = getQueryParam(req.query, 'u');
+        if (candidate.length > 0 && this.allowedHlsUrls.has(candidate)) {
+          target = candidate;
+        }
+      }
+      if (target.length === 0) {
+        writeHead('404 Not Found', 'text/plain', '', '', '');
+        closeConnection();
+        return;
+      }
+
+      const httpReq = http.createHttp();
+      activeRequest = httpReq;
+      this.requests.set(conn.clientId, httpReq);
+      try {
+        const res = await httpReq.request(target, {
+          method: req.method === 'HEAD' ? http.RequestMethod.HEAD : http.RequestMethod.GET,
+          header: buildUpstreamHeaders(req.range),
+          expectDataType: http.HttpDataType.ARRAY_BUFFER,
+          connectTimeout: 10000,
+          readTimeout: 25000,
+          usingCache: false,
+        });
+        if (closed || closing) {
+          return;
+        }
+        const code: number = res.responseCode;
+        if (code < 200 || code >= 400) {
+          hilog.warn(0x0000, 'LibreTV', 'Relay HLS upstream code=%{public}d', code);
+          sendErrorResponse(code);
+          closeConnection();
+          return;
+        }
+        const resHeaders = toHeaderRecord(res.header);
+        const ct = readHeader(resHeaders, 'content-type');
+        const cr = readHeader(resHeaders, 'content-range');
+        const ar = readHeader(resHeaders, 'accept-ranges');
+        const cl = readHeader(resHeaders, 'content-length');
+
+        if (req.method === 'HEAD') {
+          const headCt = ct.length > 0 ? ct : (target.toLowerCase().indexOf('.m3u8') >= 0 ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
+          writeHead('200 OK', headCt, cr, cl, ar);
+          closeConnection();
+          return;
+        }
+
+        const rawBuf = res.result instanceof ArrayBuffer ? (res.result as ArrayBuffer) : new ArrayBuffer(0);
+        const isPlaylistByHint = target.toLowerCase().indexOf('.m3u8') >= 0 || ct.toLowerCase().indexOf('mpegurl') >= 0;
+        let isPlaylist = isPlaylistByHint;
+        let playlistText = '';
+        if (isPlaylistByHint) {
+          playlistText = decoder.decodeToString(new Uint8Array(rawBuf));
+        } else if (rawBuf.byteLength > 0 && rawBuf.byteLength <= 2 * 1024 * 1024) {
+          const prefixBytes = new Uint8Array(rawBuf, 0, Math.min(32, rawBuf.byteLength));
+          const prefix = decoder.decodeToString(prefixBytes).trim();
+          if (prefix.startsWith('#EXTM3U')) {
+            isPlaylist = true;
+            playlistText = decoder.decodeToString(new Uint8Array(rawBuf));
+          }
+        }
+
+        if (isPlaylist) {
+          const hostPart = req.host.length > 0
+            ? req.host
+            : (this.lanIp.length > 0 ? this.lanIp + ':' + this.port.toString() : '127.0.0.1:' + this.port.toString());
+          const segBaseUrl = 'http://' + hostPart + this.hlsSegPath;
+          const rewritten = rewriteHlsPlaylist(playlistText, target, segBaseUrl, this.allowedHlsUrls);
+          const encoder = new util.TextEncoder();
+          const encoded = encoder.encodeInto(rewritten);
+          const bodyBuf = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+          const head = 'HTTP/1.1 200 OK\r\n' +
+            'Content-Type: application/vnd.apple.mpegurl\r\n' +
+            'Content-Length: ' + bodyBuf.byteLength.toString() + '\r\n' +
+            'Connection: close\r\n' +
+            'Cache-Control: no-store\r\n\r\n';
+          const ok = await sendDirect(head);
+          if (ok) {
+            await sendDirect(bodyBuf);
+          }
+          closeConnection();
+          return;
+        }
+
+        const status = code === 206 || cr.length > 0 ? '206 Partial Content' : '200 OK';
+        const segCt = ct.length > 0 ? ct : 'video/mp2t';
+        let head = 'HTTP/1.1 ' + status + '\r\n' +
+          'Content-Type: ' + segCt + '\r\n' +
+          'Content-Length: ' + rawBuf.byteLength.toString() + '\r\n';
+        if (cr.length > 0) {
+          head += 'Content-Range: ' + cr + '\r\n';
+        }
+        if (ar.length > 0 || cr.length > 0) {
+          head += 'Accept-Ranges: ' + (ar.length > 0 ? ar : 'bytes') + '\r\n';
+        }
+        head += 'Connection: close\r\n' +
+          'Cache-Control: no-store\r\n\r\n';
+        const ok = await sendDirect(head);
+        if (ok && rawBuf.byteLength > 0) {
+          await sendDirect(rawBuf);
+        }
+        closeConnection();
+      } catch (err) {
+        hilog.warn(0x0000, 'LibreTV', 'Relay HLS proxy error: %{public}s', String(err));
+        if (!closed && !closing) {
+          sendErrorResponse(502);
+          closeConnection();
+        }
+      } finally {
+        destroyRequest();
+      }
+    };
+
     conn.on('message', (info: socket.SocketMessageInfo) => {
       if (headerParsed || closed) {
         return;
@@ -742,6 +981,15 @@ export class LocalRelay {
       headerParsed = true;
       const req = parseRelayRequest(headerText);
       hilog.info(0x0000, 'LibreTV', 'Relay TV request %{public}s %{private}s range=%{public}s', req.method, req.path, req.range);
+      if (this.isHlsMode) {
+        handleHlsProxyRequest(req).catch((): void => {
+          if (!closed && !closing) {
+            sendErrorResponse(502);
+            closeConnection();
+          }
+        });
+        return;
+      }
       if (req.path !== this.relayPath) {
         writeHead('404 Not Found', 'text/plain', '', '', '');
         closeConnection();

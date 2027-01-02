@@ -95,6 +95,7 @@ async function execute(req: BridgeRequest): Promise<string> {
         id: list[i].id,
         name: list[i].name,
         supportsVolume: list[i].renderingControlUrl.length > 0,
+        supportsAirplay: list[i].airplayUrl.length > 0,
       };
       summaries.push(summary);
     }

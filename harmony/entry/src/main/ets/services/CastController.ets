@@ -1,8 +1,17 @@
 import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { util } from '@kit.ArkTS';
 import { CastDevice, CastPosition, CastVolume } from '../model/CastTypes';
 import { discoverDevices } from './SsdpDiscovery';
+import {
+  airplayGetPosition,
+  airplayPause,
+  airplayPlay,
+  airplayResume,
+  airplaySeek,
+  airplayStop,
+} from './AirPlayClient';
 import {
   getDevicePosition,
   getDeviceVolume,
@@ -19,13 +28,15 @@ import { errorMessage, getLocalIpv4 } from './NetUtils';
 
 /**
  * 投屏会话控制器：持有发现的设备列表、当前投屏设备与本地中转服务。
- * 一次只允许一台电视在投屏，换设备前会先停掉上一台。
+ * 支持 DLNA 与 AirPlay 1（如康佳 YunOS 电视 7200 端口原生 HLS 推流），一次只允许一台电视在投屏。
  */
 export class CastController {
   private devices: Map<string, CastDevice> = new Map<string, CastDevice>();
   private activeDevice: CastDevice | null = null;
   private relay: LocalRelay = new LocalRelay();
   private relayMode: boolean = false;
+  private usingAirPlay: boolean = false;
+  private airplaySessionId: string = '';
   private context: common.UIAbilityContext | null = null;
   private backgroundTaskActive: boolean = false;
 
@@ -109,9 +120,11 @@ export class CastController {
     let tvUrl = url;
     let usedRelay = false;
     const hasCustomHeaders = headers !== undefined && Object.keys(headers).length > 0;
+    const isHls = contentType.toLowerCase().indexOf('mpegurl') >= 0 || url.toLowerCase().indexOf('.m3u8') >= 0;
+    const preferAirPlay = device.airplayUrl.length > 0 && isHls;
 
     // 默认「电视直连」（mode === 'direct' 或 'auto'），
-    // 显式选择 'relay' 或携带网盘自定义请求头（Cookie/UA/Referer）时走手机本地中转（0 云服务器流量）
+    // 显式选择 'relay'、携带网盘自定义请求头（Cookie/UA/Referer）或走 AirPlay 本地 HLS 中继时启动手机中转（0 云流量）
     if (mode === 'relay' || hasCustomHeaders) {
       try {
         const ip = await getLocalIpv4();
@@ -127,9 +140,15 @@ export class CastController {
       }
     }
 
+    const sessionId = util.generateRandomUUID(true);
     try {
-      hilog.info(0x0000, 'LibreTV', 'Cast play device=%{public}s mode=%{public}s tvUrl=%{public}s', device.name, usedRelay ? 'relay' : 'direct', tvUrl);
-      await playOnDevice(device, tvUrl, title, protocolInfo);
+      if (preferAirPlay) {
+        hilog.info(0x0000, 'LibreTV', 'Cast AirPlay device=%{public}s mode=%{public}s tvUrl=%{public}s', device.name, usedRelay ? 'relay' : 'direct', tvUrl);
+        await airplayPlay(device.airplayUrl, tvUrl, sessionId, 0);
+      } else {
+        hilog.info(0x0000, 'LibreTV', 'Cast DLNA device=%{public}s mode=%{public}s tvUrl=%{public}s', device.name, usedRelay ? 'relay' : 'direct', tvUrl);
+        await playOnDevice(device, tvUrl, title, protocolInfo);
+      }
     } catch (err) {
       if (usedRelay) {
         await this.relay.stop();
@@ -139,6 +158,8 @@ export class CastController {
 
     this.activeDevice = device;
     this.relayMode = usedRelay;
+    this.usingAirPlay = preferAirPlay;
+    this.airplaySessionId = preferAirPlay ? sessionId : '';
     if (usedRelay) {
       await this.acquireBackgroundTask();
     }
@@ -147,12 +168,20 @@ export class CastController {
 
   async stop(): Promise<void> {
     const device = this.activeDevice;
+    const wasAirPlay = this.usingAirPlay;
+    const sessionId = this.airplaySessionId;
     this.activeDevice = null;
     this.relayMode = false;
+    this.usingAirPlay = false;
+    this.airplaySessionId = '';
     await this.relay.stop();
     if (device !== null) {
       try {
-        await stopDevice(device);
+        if (wasAirPlay && device.airplayUrl.length > 0) {
+          await airplayStop(device.airplayUrl, sessionId);
+        } else {
+          await stopDevice(device);
+        }
       } catch (e) {
         // 电视可能已断开/关机，停止失败不阻塞清理
       }
@@ -165,6 +194,9 @@ export class CastController {
     if (device === null) {
       throw new Error('当前没有正在投屏的设备');
     }
+    if (this.usingAirPlay && device.airplayUrl.length > 0) {
+      return await airplayGetPosition(device.airplayUrl, this.airplaySessionId);
+    }
     return await getDevicePosition(device);
   }
 
@@ -172,6 +204,10 @@ export class CastController {
     const device = this.activeDevice;
     if (device === null) {
       throw new Error('当前没有正在投屏的设备');
+    }
+    if (this.usingAirPlay && device.airplayUrl.length > 0) {
+      await airplayPause(device.airplayUrl, this.airplaySessionId);
+      return;
     }
     await pauseDevice(device);
   }
@@ -181,6 +217,10 @@ export class CastController {
     if (device === null) {
       throw new Error('当前没有正在投屏的设备');
     }
+    if (this.usingAirPlay && device.airplayUrl.length > 0) {
+      await airplayResume(device.airplayUrl, this.airplaySessionId);
+      return;
+    }
     await resumeDevice(device);
   }
 
@@ -188,6 +228,10 @@ export class CastController {
     const device = this.activeDevice;
     if (device === null) {
       throw new Error('当前没有正在投屏的设备');
+    }
+    if (this.usingAirPlay && device.airplayUrl.length > 0) {
+      await airplaySeek(device.airplayUrl, this.airplaySessionId, seconds);
+      return;
     }
     await seekDevice(device, seconds);
   }

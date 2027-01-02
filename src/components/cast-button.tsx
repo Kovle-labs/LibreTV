@@ -34,6 +34,7 @@ interface ActiveCast {
   deviceId: string;
   deviceName: string;
   supportsVolume: boolean;
+  supportsAirplay: boolean;
   title: string;
   mode: 'relay' | 'direct';
   format: 'ts' | 'mp4';
@@ -217,10 +218,23 @@ export function CastButton({
     async (
       targetUrl: string,
       targetTitle: string,
-      signal: AbortSignal
+      signal: AbortSignal,
+      deviceSupportsAirplay = false
     ): Promise<CastPrepareResult> => {
       if (useDirectPan) {
         const lowerName = (directFilename || targetUrl).toLowerCase();
+        // 电视支持 AirPlay 1（原生支持 HLS）且有夸克 HLS 源、原画又不是电视原生直通的 MP4 时：
+        // 走手机本地 HLS 中继 → AirPlay 1（0 云服务器流量，避开 YunOS 等电视 DLNA 不认 MKV 的问题）
+        const isDirectMp4 = lowerName.endsWith('.mp4') || lowerName.endsWith('.m4v');
+        if (deviceSupportsAirplay && fallbackCastUrl && !isDirectMp4) {
+          return {
+            castUrl: fallbackCastUrl,
+            format: 'mp4',
+            contentType: 'application/vnd.apple.mpegurl',
+            protocolInfo: 'http-get:*:application/vnd.apple.mpegurl:*',
+            expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+          };
+        }
         const panContentType = lowerName.endsWith('.mkv')
           ? 'video/x-matroska'
           : lowerName.endsWith('.ts') || lowerName.endsWith('.m2ts')
@@ -370,7 +384,7 @@ export function CastButton({
 
     void (async () => {
       try {
-        const prepared = await resolveCastTarget(url, title, abort.signal);
+        const prepared = await resolveCastTarget(url, title, abort.signal, currentActive.supportsAirplay);
         if (seq !== playSeqRef.current) return;
         const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
         const nextMode: CastPlayMode = hasPanHeaders ? 'relay' : currentActive.mode;
@@ -550,7 +564,7 @@ export function CastButton({
         // 兼容模式则通过云端转封装为电视通吃的 MPEG-TS 流
         const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
         const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : preferredMode;
-        const prepared = await resolveCastTarget(url, title, abort.signal);
+        const prepared = await resolveCastTarget(url, title, abort.signal, Boolean(device.supportsAirplay));
         if (seq !== playSeqRef.current) return;
 
         const played = await playWithPanFallback({
@@ -581,6 +595,7 @@ export function CastButton({
           deviceId: device.id,
           deviceName: device.name,
           supportsVolume: device.supportsVolume !== false,
+          supportsAirplay: Boolean(device.supportsAirplay),
           title,
           mode: played.result.mode,
           format: played.prepared.format,
@@ -1164,7 +1179,14 @@ export function CastButton({
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-chip">
                         <Icon name="cast" className="h-4 w-4 text-accent" />
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-content">{device.name}</span>
+                      <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                        <span className="truncate text-sm font-medium text-content">{device.name}</span>
+                        {device.supportsAirplay && (
+                          <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                            AirPlay
+                          </span>
+                        )}
+                      </span>
                       {starting ? (
                         <Spinner size="sm" />
                       ) : (

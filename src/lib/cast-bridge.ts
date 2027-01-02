@@ -11,6 +11,7 @@ export interface CastDevice {
   id: string;
   name: string;
   supportsVolume?: boolean;
+  supportsAirplay?: boolean;
 }
 
 export type CastPlayMode = 'auto' | 'relay' | 'direct';

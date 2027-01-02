@@ -6,12 +6,15 @@ export interface CastDevice {
   controlUrl: string;
   renderingControlUrl: string;
   location: string;
+  /** 若同 IP 支持免密码 AirPlay 1（如康佳 YunOS 电视 7200 端口），记录如 http://192.168.0.107:7200 */
+  airplayUrl: string;
 }
 
 export interface CastDeviceSummary {
   id: string;
   name: string;
   supportsVolume: boolean;
+  supportsAirplay: boolean;
 }
 
 export interface DiscoverResult {
