@@ -3,12 +3,22 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
 /**
- * 主题上下文：light / dark / system，持久化到 localStorage，默认 dark。
- * html 上的 .dark 类由 layout 中的内联脚本先行设置（避免首屏闪烁），此处负责后续切换。
+ * 主题上下文：light / dark / system，持久化到 localStorage，默认 system（跟随系统）。
+ * 只有用户手动切换后才写入偏好；html 上的 .dark 类由 layout 中的内联脚本先行设置（避免首屏闪烁）。
  */
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
 const STORAGE_KEY = 'libretv-theme';
+
+function readStoredTheme(): ThemeChoice {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
+  return 'system';
+}
 
 interface ThemeContextValue {
   theme: ThemeChoice;
@@ -17,7 +27,7 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'dark',
+  theme: 'system',
   resolved: 'dark',
   setTheme: () => {},
 });
@@ -37,18 +47,17 @@ function apply(choice: ThemeChoice): 'light' | 'dark' {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeChoice>('dark');
+  const [theme, setThemeState] = useState<ThemeChoice>('system');
   const [resolved, setResolved] = useState<'light' | 'dark'>('dark');
 
   useEffect(() => {
-    const stored = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
+    const stored = readStoredTheme();
     setThemeState(stored);
     setResolved(apply(stored));
 
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      const current = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
-      if (current === 'system') {
+      if (readStoredTheme() === 'system') {
         setResolved(apply('system'));
       }
     };
@@ -57,7 +66,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setTheme = useCallback((t: ThemeChoice) => {
-    localStorage.setItem(STORAGE_KEY, t);
+    try {
+      if (t === 'system') localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, t);
+    } catch {
+      /* 忽略 */
+    }
     setThemeState(t);
     setResolved(apply(t));
   }, []);

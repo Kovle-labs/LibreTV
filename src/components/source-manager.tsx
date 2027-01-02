@@ -5,6 +5,7 @@ import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
+import { ThemeSegmentedControl } from './theme';
 import { LiveSourceManager } from './live-source-manager';
 import { PanSourceManager } from './pan-source-manager';
 import {
@@ -755,8 +756,15 @@ function HomePanel() {
   const store = useAppStore();
   return (
     <section>
-      <SectionTitle title="首页与内容过滤" />
+      <SectionTitle title="外观与首页内容" />
       <div className="space-y-3">
+        <div className="flex items-center justify-between gap-3 py-1">
+          <div className="min-w-0">
+            <p className="text-sm text-content">外观主题</p>
+            <p className="text-xs text-faint">默认跟随系统，手动切换后按所选固定</p>
+          </div>
+          <ThemeSegmentedControl />
+        </div>
         <ToggleRow
           label="成人内容过滤"
           description="过滤“伦理片”等分类的结果"
