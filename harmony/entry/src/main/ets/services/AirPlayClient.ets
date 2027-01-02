@@ -116,24 +116,27 @@ async function airplayRequest(
     headers['Content-Type'] = contentType;
   }
   const isPost = method === http.RequestMethod.POST;
-  const payload = body !== undefined ? body : (isPost ? '' : undefined);
-  if (isPost && (body === undefined || body.length === 0)) {
-    // 康佳 YunOS 等嵌入式 AirPlay 1 服务要求空体 POST 显式带 Content-Length: 0，
-    // 否则 HarmonyOS http.request 可能不发该头导致 /rate /scrub /stop 被忽略
+  const hasBody = body !== undefined && body.length > 0;
+  if (isPost && !hasBody) {
+    // 康佳 YunOS 等嵌入式 AirPlay 1 服务要求空体 POST 显式带 Content-Length: 0；
+    // 不能传 extraData: ''（鸿蒙 NetStack 会对空字符串报 401 parameter error），应省略 extraData
     headers['Content-Length'] = '0';
+  }
+  const options: http.HttpRequestOptions = {
+    method: method,
+    header: headers,
+    expectDataType: http.HttpDataType.STRING,
+    connectTimeout: 5000,
+    readTimeout: timeoutMs,
+    usingCache: false,
+    usingProxy: false,
+  };
+  if (hasBody) {
+    options.extraData = body;
   }
   const req = http.createHttp();
   try {
-    const res = await req.request(baseUrl + path, {
-      method: method,
-      header: headers,
-      extraData: payload,
-      expectDataType: http.HttpDataType.STRING,
-      connectTimeout: 5000,
-      readTimeout: timeoutMs,
-      usingCache: false,
-      usingProxy: false,
-    });
+    const res = await req.request(baseUrl + path, options);
     const code: number = res.responseCode;
     if (code < 200 || code >= 300) {
       throw new Error(`电视 AirPlay 返回错误（HTTP ${code}）`);
