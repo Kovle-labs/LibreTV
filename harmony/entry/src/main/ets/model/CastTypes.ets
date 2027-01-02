@@ -33,6 +33,7 @@ export interface CastPlayParams {
   volume?: number;
   muted?: boolean;
   theme?: string;
+  sessionId?: string;
 }
 
 export interface BridgeRequest {
@@ -43,6 +44,34 @@ export interface BridgeRequest {
 
 export interface PlayResult {
   mode: string;
+  sessionId?: string;
+}
+
+export type CastBackgroundState =
+  'unused' | 'pending' | 'active' | 'suspended' | 'cancelled' | 'failed';
+
+export type CastTransportType = 'direct' | 'ts' | 'file' | 'range' | 'hls';
+
+export type CastFaultType = 'overflow' | 'upstream' | 'send' | 'offline';
+
+export type CastStopReason = 'user' | 'lockscreen' | 'switch' | 'dispose' | 'error';
+
+export interface CastHealth {
+  sessionId: string;
+  background: CastBackgroundState;
+  transport: CastTransportType;
+  lastWriteAt?: number;
+  pendingBytes?: number;
+  fault?: CastFaultType;
+  position?: number;
+  sampledAt?: number;
+}
+
+export interface CastSessionEndInfo {
+  sessionId: string;
+  reason: CastStopReason;
+  intentional: boolean;
+  endedAt: number;
 }
 
 export interface CastPosition {

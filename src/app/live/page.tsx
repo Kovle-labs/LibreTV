@@ -68,6 +68,7 @@ function LiveContent() {
   const [logoFailed, setLogoFailed] = useState(false);
   const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
   const airplayTriggerRef = useRef<(() => boolean) | null>(null);
+  const suspendLiveRef = useRef<(() => void) | null>(null);
   const [casting, setCasting] = useState(false);
   /** 侧栏上报的筛选排序结果（键盘换台沿此列表顺序）；ref 存储，不触发重渲染 */
   const filteredRef = useRef<LiveChannelItem[]>([]);
@@ -136,6 +137,9 @@ function LiveContent() {
   useEffect(() => {
     currentChannelRef.current = currentChannel;
   }, [currentChannel]);
+  useEffect(() => {
+    if (!currentUrl) setCasting(false);
+  }, [currentUrl]);
 
   const selectChannel = useCallback(
     (c: LiveChannelItem) => {
@@ -285,6 +289,9 @@ function LiveContent() {
                   onNextChannel={goNextChannel}
                   volumeBoost={volumeBoost}
                   paused={casting}
+                  onSuspendReady={(fn) => {
+                    suspendLiveRef.current = fn;
+                  }}
                   onAirPlayChange={setAirplayState}
                   onAirPlayTriggerReady={(trigger) => {
                     airplayTriggerRef.current = trigger;
@@ -356,7 +363,10 @@ function LiveContent() {
                     variant="icon"
                     onPrevChannel={goPrevChannel}
                     onNextChannel={goNextChannel}
-                    onCastStart={() => setCasting(true)}
+                    onCastStart={() => {
+                      suspendLiveRef.current?.();
+                      setCasting(true);
+                    }}
                     onCastStop={() => setCasting(false)}
                   />
                   <button

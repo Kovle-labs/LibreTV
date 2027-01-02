@@ -33,6 +33,8 @@ import { EqualizerBars } from '@/components/motion';
 import { CastButton } from '@/components/cast-button';
 import { AirPlayButton } from '@/components/airplay-button';
 import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
+import { createCastHandoff } from '@/lib/cast-handoff';
+import { getNextEpisodePrefetcher, getVideoPrefetcher } from '@/lib/video-prefetcher';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -103,8 +105,10 @@ function WatchContent() {
   const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
   /** 无 HLS 转码流时尝试浏览器原生播放直链，若浏览器无法解码则降级到外部播放器面板 */
   const [directFallbackFailed, setDirectFallbackFailed] = useState(false);
-  // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
+  // 播放器对外暴露的精确时间读取与投屏交接接口，随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
+  // 投屏交接同步标志：本页每次挂载仅创建一次，传给 PlayerShell 阻断远端播放时的本机拉流与写回
+  const [castHandoff] = useState(() => createCastHandoff());
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
   const playerFrameRef = useRef<HTMLDivElement | null>(null);
   const [sheetMaxHeight, setSheetMaxHeight] = useState<number | undefined>(undefined);
@@ -341,8 +345,8 @@ function WatchContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [verified, sourceKey, vodId, currentIndex, videoTitle, currentUrl]);
 
-  // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
-  const handleProgress = useCallback(
+  // 持久化观看进度：供电视 onSyncProgress、停止投屏落盘及非投屏态本机进度共用
+  const persistProgress = useCallback(
     (position: number, duration: number) => {
       if (vodId) {
         saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
@@ -352,6 +356,15 @@ function WatchContent() {
     [sourceKey, vodId, currentIndex, currentUrl]
   );
 
+  // 本机播放器进度与暂停写回：投屏远端播放期间同步拦截，保护电视进度
+  const handleLocalProgress = useCallback(
+    (position: number, duration: number) => {
+      if (castHandoff.remote()) return;
+      persistProgress(position, duration);
+    },
+    [castHandoff, persistProgress]
+  );
+
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -359,11 +372,12 @@ function WatchContent() {
   }, []);
 
   const handleEnded = useCallback(() => {
+    if (castHandoff.remote()) return;
     if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [castHandoff, store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -484,6 +498,32 @@ function WatchContent() {
     toast('已导出 .m3u，可用 IINA / PotPlayer / VLC 直接打开', 'success');
   };
 
+  const castUrl = isPanMode
+    ? panStream?.headers?.Cookie && panStream.directUrl
+      ? panStream.directUrl
+      : activePanVariant?.url || panStream?.hlsUrl || panStream?.directUrl || ''
+    : currentUrl;
+  const castSourceLoading = Boolean(
+    !castUrl &&
+      (detailQuery.isLoading ||
+        detailQuery.isFetching ||
+        (isPanMode && (panPlayQuery.isLoading || panPlayQuery.isFetching)))
+  );
+  const castSourceError =
+    !castUrl && !castSourceLoading
+      ? panPlayQuery.isError
+        ? panPlayQuery.error instanceof Error
+          ? panPlayQuery.error.message
+          : '获取网盘播放地址失败'
+        : detailQuery.isError
+          ? detailQuery.error instanceof Error
+            ? detailQuery.error.message
+            : '获取剧集播放地址失败'
+          : isPanMode && !hasPanAuth
+            ? '请先在设置中登录夸克网盘账号'
+            : undefined
+      : undefined;
+
   return (
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-40 glass-surface border-b border-line">
@@ -506,13 +546,7 @@ function WatchContent() {
               onTrigger={() => playerApiRef.current?.showAirPlay?.() ?? false}
             />
             <CastButton
-              url={
-                isPanMode
-                  ? panStream?.headers?.Cookie && panStream.directUrl
-                    ? panStream.directUrl
-                    : activePanVariant?.url || panStream?.hlsUrl || panStream?.directUrl || ''
-                  : currentUrl
-              }
+              url={castUrl}
               title={videoTitle}
               disableRelay={Boolean(isPanMode && panStream?.headers?.Cookie && panStream.directUrl)}
               directHeaders={
@@ -525,12 +559,38 @@ function WatchContent() {
                 isPanMode ? activePanVariant?.url || panStream?.hlsUrl || panStream?.directUrl : undefined
               }
               panSessionToken={isPanMode ? panStream?.castSessionToken : undefined}
+              sourceLoading={castSourceLoading}
+              sourceError={castSourceError}
+              onRetrySource={() => {
+                if (isPanMode && !detailQuery.isError) void panPlayQuery.refetch();
+                else void detailQuery.refetch();
+              }}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}
-              onCastStart={() => playerApiRef.current?.pause()}
-              onSyncProgress={handleProgress}
-              onCastStop={(pos) => {
-                if (pos > 0) playerApiRef.current?.seek(pos);
+              onCastStart={() => {
+                // 先同步进入远端态，再挂起本机播放器，防止 video:pause 抢先回写或启动无限预取
+                castHandoff.enter();
+                if (playerApiRef.current) {
+                  playerApiRef.current.suspendForCast();
+                } else {
+                  getVideoPrefetcher().stop();
+                  getNextEpisodePrefetcher().stop();
+                }
+              }}
+              onSyncProgress={persistProgress}
+              onCastStop={(pos, tvDuration) => {
+                const knownDuration = Math.max(
+                  tvDuration ?? 0,
+                  playerApiRef.current?.getDuration() ?? 0
+                );
+                if (pos > 0 && knownDuration > 0) {
+                  persistProgress(pos, knownDuration);
+                }
+                if (playerApiRef.current) {
+                  playerApiRef.current.resumeAfterCast(pos);
+                } else {
+                  castHandoff.leave();
+                }
               }}
             />
             <button
@@ -588,9 +648,10 @@ function WatchContent() {
                   nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
                   nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
-                  onTimeUpdate={handleProgress}
-                  onPause={handleProgress}
+                  onTimeUpdate={handleLocalProgress}
+                  onPause={handleLocalProgress}
                   onEnded={handleEnded}
+                  castHandoff={castHandoff}
                   hasPrevEpisode={currentIndex > 0}
                   hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}
                   onPrevEpisode={() => goEpisode(currentIndex - 1)}

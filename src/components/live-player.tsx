@@ -66,8 +66,10 @@ interface LivePlayerProps {
   onAirPlayChange?: (state: AirPlayState) => void;
   /** 暴露唤起系统 AirPlay 面板的触发器，供页面工具栏按钮调用 */
   onAirPlayTriggerReady?: (trigger: (() => boolean) | null) => void;
-  /** 外部暂停（如 DLNA 投屏期间静音/暂停手机端，换台时也不自动起播） */
+  /** 外部暂停（如 DLNA 投屏期间清理本机播放器引擎，撤销后按最新频道重建） */
   paused?: boolean;
+  /** 暴露同步清理本机直播引擎的句柄，供投屏成功瞬间立即止流 */
+  onSuspendReady?: (suspend: (() => void) | null) => void;
 }
 
 export function LivePlayer({
@@ -79,6 +81,7 @@ export function LivePlayer({
   onAirPlayChange,
   onAirPlayTriggerReady,
   paused = false,
+  onSuspendReady,
 }: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,10 +111,11 @@ export function LivePlayer({
   onAirPlayChangeRef.current = onAirPlayChange;
   const onAirPlayTriggerReadyRef = useRef(onAirPlayTriggerReady);
   onAirPlayTriggerReadyRef.current = onAirPlayTriggerReady;
+  const onSuspendReadyRef = useRef(onSuspendReady);
+  onSuspendReadyRef.current = onSuspendReady;
   const airplayWirelessRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
-  const prevPausedRef = useRef(paused);
 
   // url 变化即换台：显示频道名 2.5s
   useEffect(() => {
@@ -132,8 +136,18 @@ export function LivePlayer({
 
   useEffect(() => {
     if (!containerRef.current || !url) return;
+    if (paused) {
+      // 投屏期间跳过播放器与引擎初始化，不拉取任何直播分片、FLV 或原生流
+      setError('');
+      setLoading(false);
+      setShowPoster(true);
+      onAirPlayTriggerReadyRef.current?.(null);
+      onAirPlayChangeRef.current?.(INITIAL_AIRPLAY_STATE);
+      onSuspendReadyRef.current?.(null);
+      return;
+    }
     setError('');
-    setLoading(!pausedRef.current);
+    setLoading(true);
     setShowPoster(true);
 
     let playbackStarted = false;
@@ -148,6 +162,8 @@ export function LivePlayer({
       hlsRef.current = null;
       if (mpegtsRef.current) {
         try { mpegtsRef.current.pause(); } catch { /* 忽略 */ }
+        try { mpegtsRef.current.unload?.(); } catch { /* 忽略 */ }
+        try { mpegtsRef.current.detachMediaElement?.(); } catch { /* 忽略 */ }
         try { mpegtsRef.current.destroy(); } catch { /* 忽略 */ }
         mpegtsRef.current = null;
       }
@@ -155,6 +171,15 @@ export function LivePlayer({
         try { nativeCleanup(); } catch { /* 忽略 */ }
         nativeCleanup = null;
       }
+    };
+
+    const releaseVideo = (video: HTMLVideoElement | undefined) => {
+      if (!video) return;
+      try { video.pause(); } catch { /* 忽略 */ }
+      try {
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* 忽略 */ }
     };
 
     /**
@@ -305,7 +330,7 @@ export function LivePlayer({
         setError('FLV 播放模块加载失败，请检查网络后重试');
         return;
       }
-      if (disposed || destroyed) return;
+      if (disposed || destroyed || pausedRef.current) return;
       if (!Mpegts.getFeatureList().mseLivePlayback) {
         setError('当前浏览器不支持 FLV 直播播放');
         return;
@@ -439,6 +464,12 @@ export function LivePlayer({
       switchToNativeForAirPlay(video);
       return showAirPlayPicker(video);
     });
+    onSuspendReadyRef.current?.(() => {
+      disposed = true;
+      cleanupEngines();
+      releaseVideo(artRef.current?.video as HTMLVideoElement | undefined);
+      setLoading(false);
+    });
     art.on('video:loadedmetadata', () => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -480,11 +511,13 @@ export function LivePlayer({
       clearTimeout(startTimer);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       cleanupEngines();
+      releaseVideo(art.video as HTMLVideoElement | undefined);
       setWebFullscreen(false);
       unsubscribeAirPlay();
       airplayWirelessRef.current = false;
       onAirPlayTriggerReadyRef.current?.(null);
       onAirPlayChangeRef.current?.(INITIAL_AIRPLAY_STATE);
+      onSuspendReadyRef.current?.(null);
       volumeBoostRef.current?.dispose();
       volumeBoostRef.current = null;
       art.destroy();
@@ -494,7 +527,7 @@ export function LivePlayer({
       destroyed = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, retryNonce, onPrevChannel, onNextChannel]);
+  }, [url, paused, retryNonce, onPrevChannel, onNextChannel]);
 
   // —— 音量放大开关：播放中改设置即时生效，不必等重新起播 ——
   // 关闭走「单位增益直通」而不是拆链：createMediaElementSource 之后元素输出只走
@@ -509,29 +542,6 @@ export function LivePlayer({
       volumeBoostRef.current?.setBoost(false);
     }
   }, [volumeBoost]);
-
-  // —— 外部暂停控制（DLNA 投屏开始暂停本机、结束投屏恢复播放） ——
-  useEffect(() => {
-    const wasPaused = prevPausedRef.current;
-    prevPausedRef.current = paused;
-    const art = artRef.current;
-    if (!art) return;
-    if (paused) {
-      try {
-        art.pause();
-      } catch {
-        /* 忽略 */
-      }
-      setLoading(false);
-    } else if (wasPaused) {
-      try {
-        const p = art.play?.();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }, [paused]);
 
   return (
     <div className={cn('relative w-full h-full', webFullscreen ? 'z-[60]' : 'isolate z-0')}>

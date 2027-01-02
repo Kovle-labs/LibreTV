@@ -5,6 +5,7 @@ import {
   BridgeRequest,
   CastDevice,
   CastDeviceSummary,
+  CastHealth,
   DiscoverResult,
   PlayResult,
 } from '../model/CastTypes';
@@ -38,14 +39,30 @@ export function setThemeListener(listener: ((isDark: boolean) => void) | null): 
   themeListener = listener;
 }
 
-/** 页面/Ability 销毁时释放 Bridge 持有引用并停止投屏 */
+/** Ability 切入后台时通知投屏控制器记录状态 */
+export function notifyCastAppBackground(): void {
+  const controller = castController;
+  if (controller !== null) {
+    controller.onAppBackground();
+  }
+}
+
+/** Ability 回到前台时通知投屏控制器核对后台任务、局域网 IP 与电视状态 */
+export function notifyCastAppForeground(): void {
+  const controller = castController;
+  if (controller !== null) {
+    controller.onAppForeground().catch(() => {});
+  }
+}
+
+/** 页面/Ability 销毁时释放 Bridge 持有引用、停止投屏并成对解绑后台监听 */
 export function disposeCastBridge(): void {
   const controller = castController;
   castController = null;
   webController = null;
   themeListener = null;
   if (controller !== null) {
-    controller.stop().catch(() => {});
+    controller.dispose().catch(() => {});
   }
 }
 
@@ -185,6 +202,9 @@ async function execute(req: BridgeRequest): Promise<string> {
       : 'http-get:*:video/mpeg:*';
     const mode = params.mode !== undefined ? params.mode : 'auto';
     const headers = params.headers;
+    const startSeconds = params.seconds !== undefined && params.seconds > 0
+      ? Math.floor(params.seconds)
+      : 0;
     if (deviceId.length === 0 || url.length === 0) {
       throw new Error('缺少投屏参数');
     }
@@ -196,15 +216,25 @@ async function execute(req: BridgeRequest): Promise<string> {
     if (!isHttp || (!isCloudCast && !isAllowedPanCdn && !isPublicHls)) {
       throw new Error('无效的投屏地址');
     }
-    const usedMode = await controller.play(
-      deviceId, url, title, contentType, protocolInfo, mode, headers
+    const playResult: PlayResult = await controller.play(
+      deviceId, url, title, contentType, protocolInfo, mode, headers, startSeconds
     );
-    const result: PlayResult = { mode: usedMode };
-    return JSON.stringify(result);
+    return JSON.stringify(playResult);
+  }
+
+  if (req.method === 'getCastHealth') {
+    const sessionId = req.params !== undefined && req.params.sessionId !== undefined
+      ? req.params.sessionId
+      : '';
+    const health: CastHealth = controller.getCastHealth(sessionId);
+    return JSON.stringify(health);
   }
 
   if (req.method === 'stop') {
-    await controller.stop();
+    const sessionId = req.params !== undefined && req.params.sessionId !== undefined
+      ? req.params.sessionId
+      : undefined;
+    await controller.stop(sessionId);
     return '{}';
   }
 

@@ -26,6 +26,35 @@ export interface CastPrepareResult {
 
 export interface CastPlayResult {
   mode: 'relay' | 'direct';
+  sessionId?: string;
+}
+
+export type CastBackgroundState =
+  | 'unused'
+  | 'pending'
+  | 'active'
+  | 'suspended'
+  | 'cancelled'
+  | 'failed';
+
+export type CastTransportType = 'direct' | 'ts' | 'file' | 'range' | 'hls';
+
+export type CastFaultType = 'overflow' | 'upstream' | 'send' | 'offline';
+
+export interface CastHealth {
+  sessionId: string;
+  background: CastBackgroundState;
+  transport: CastTransportType;
+  lastWriteAt?: number;
+  pendingBytes?: number;
+  fault?: CastFaultType;
+  position?: number;
+  sampledAt?: number;
+}
+
+export interface CastBackgroundNotice {
+  tone: 'info' | 'warning';
+  text: string;
 }
 
 export interface CastPositionResult {
@@ -62,37 +91,38 @@ declare global {
 
 const pending = new Map<string, PendingEntry>();
 let seq = 0;
-let responseHandlerInstalled = false;
+
+function handleBridgeResponse(id: string, ok: boolean, payload: string): void {
+  const entry = pending.get(id);
+  if (!entry) return;
+  pending.delete(id);
+  clearTimeout(entry.timer);
+
+  let data: unknown = null;
+  try {
+    data = payload ? JSON.parse(payload) : null;
+  } catch {
+    data = payload;
+  }
+  if (ok) {
+    entry.resolve(data);
+    return;
+  }
+  const message =
+    data && typeof data === 'object' && 'error' in data &&
+    typeof (data as { error?: unknown }).error === 'string' &&
+    (data as { error: string }).error
+      ? (data as { error: string }).error
+      : typeof data === 'string' && data
+        ? data
+        : '投屏操作失败';
+  entry.reject(new Error(message));
+}
 
 function installResponseHandler(): void {
-  if (responseHandlerInstalled || typeof window === 'undefined') return;
-  responseHandlerInstalled = true;
-  window.__libretvCastResponse = (id, ok, payload) => {
-    const entry = pending.get(id);
-    if (!entry) return;
-    pending.delete(id);
-    clearTimeout(entry.timer);
-
-    let data: unknown = null;
-    try {
-      data = payload ? JSON.parse(payload) : null;
-    } catch {
-      data = payload;
-    }
-    if (ok) {
-      entry.resolve(data);
-      return;
-    }
-    const message =
-      data && typeof data === 'object' && 'error' in data &&
-      typeof (data as { error?: unknown }).error === 'string' &&
-      (data as { error: string }).error
-        ? (data as { error: string }).error
-        : typeof data === 'string' && data
-          ? data
-          : '投屏操作失败';
-    entry.reject(new Error(message));
-  };
+  if (typeof window === 'undefined') return;
+  if (window.__libretvCastResponse === handleBridgeResponse) return;
+  window.__libretvCastResponse = handleBridgeResponse;
 }
 
 export function hasCastBridge(): boolean {
@@ -265,6 +295,98 @@ export async function discoverCastDevices(): Promise<CastDevice[]> {
   return Array.isArray(result?.devices) ? result.devices : [];
 }
 
+const VALID_BACKGROUND_STATES: ReadonlySet<string> = new Set<CastBackgroundState>([
+  'unused',
+  'pending',
+  'active',
+  'suspended',
+  'cancelled',
+  'failed',
+]);
+
+const VALID_TRANSPORTS: ReadonlySet<string> = new Set<CastTransportType>([
+  'direct',
+  'ts',
+  'file',
+  'range',
+  'hls',
+]);
+
+const VALID_FAULTS: ReadonlySet<string> = new Set<CastFaultType>([
+  'overflow',
+  'upstream',
+  'send',
+  'offline',
+]);
+
+function readOptionalNonNegativeNumber(obj: Record<string, unknown>, key: string): number | undefined {
+  const val = obj[key];
+  if (val === undefined) return undefined;
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+    throw new Error(`投屏健康快照字段无效：${key}`);
+  }
+  return val;
+}
+
+export function parseCastHealth(raw: unknown, expectedSessionId: string): CastHealth {
+  if (!expectedSessionId || !expectedSessionId.trim()) {
+    throw new Error('缺少投屏会话号');
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('无效的投屏健康快照');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.sessionId !== 'string' || obj.sessionId !== expectedSessionId) {
+    throw new Error('投屏健康快照会话号不匹配');
+  }
+  if (typeof obj.background !== 'string' || !VALID_BACKGROUND_STATES.has(obj.background)) {
+    throw new Error('投屏健康快照后台状态无效');
+  }
+  if (typeof obj.transport !== 'string' || !VALID_TRANSPORTS.has(obj.transport)) {
+    throw new Error('投屏健康快照传输类型无效');
+  }
+  let fault: CastFaultType | undefined;
+  if (obj.fault !== undefined) {
+    if (typeof obj.fault !== 'string' || !VALID_FAULTS.has(obj.fault)) {
+      throw new Error('投屏健康快照故障码无效');
+    }
+    fault = obj.fault as CastFaultType;
+  }
+
+  const lastWriteAt = readOptionalNonNegativeNumber(obj, 'lastWriteAt');
+  const pendingBytes = readOptionalNonNegativeNumber(obj, 'pendingBytes');
+  const position = readOptionalNonNegativeNumber(obj, 'position');
+  const sampledAt = readOptionalNonNegativeNumber(obj, 'sampledAt');
+
+  const health: CastHealth = {
+    sessionId: obj.sessionId,
+    background: obj.background as CastBackgroundState,
+    transport: obj.transport as CastTransportType,
+  };
+  if (lastWriteAt !== undefined) health.lastWriteAt = lastWriteAt;
+  if (pendingBytes !== undefined) health.pendingBytes = pendingBytes;
+  if (fault !== undefined) health.fault = fault;
+  if (position !== undefined) health.position = position;
+  if (sampledAt !== undefined) health.sampledAt = sampledAt;
+  return health;
+}
+
+/** 根据后台保活状态返回面板提示文案；仅在申请中或不可用时提示，不影响电视播放状态 */
+export function getCastBackgroundNotice(health: CastHealth | null): CastBackgroundNotice | null {
+  if (!health) return null;
+  if (health.background === 'pending') {
+    return { tone: 'info', text: '后台保护申请中' };
+  }
+  if (
+    health.background === 'failed' ||
+    health.background === 'cancelled' ||
+    health.background === 'suspended'
+  ) {
+    return { tone: 'warning', text: '后台保护不可用，锁屏可能中断' };
+  }
+  return null;
+}
+
 /** 让指定电视开始播放投屏地址；传入 headers 时由手机端本地局域网中继（0 云服务器流量） */
 export async function playCast(params: {
   deviceId: string;
@@ -274,14 +396,32 @@ export async function playCast(params: {
   protocolInfo: string;
   mode?: CastPlayMode;
   headers?: Record<string, string>;
+  /** 手机本地 HLS→TS 拼流起播秒数（避免改写上游签名 .m3u8 的查询参数） */
+  seconds?: number;
 }): Promise<CastPlayResult> {
-  const result = await callCastBridge<CastPlayResult>('play', { ...params }, 25_000);
-  return { mode: result?.mode === 'direct' ? 'direct' : 'relay' };
+  const result = await callCastBridge<Partial<CastPlayResult>>('play', { ...params }, 25_000);
+  const mode: 'relay' | 'direct' = result?.mode === 'direct' ? 'direct' : 'relay';
+  const sessionId =
+    typeof result?.sessionId === 'string' && result.sessionId.trim().length > 0
+      ? result.sessionId.trim()
+      : undefined;
+  return sessionId ? { mode, sessionId } : { mode };
 }
 
-/** 停止当前投屏 */
-export async function stopCast(): Promise<void> {
-  await callCastBridge('stop', {}, 10_000);
+/** 读取原生健康快照（仅当原生 play 返回了 sessionId 时调用，无需等待电视 SOAP 响应） */
+export async function getCastHealth(sessionId: string): Promise<CastHealth> {
+  const sid = sessionId.trim();
+  if (!sid) {
+    throw new Error('缺少投屏会话号');
+  }
+  const raw = await callCastBridge<unknown>('getCastHealth', { sessionId: sid }, 5_000);
+  return parseCastHealth(raw, sid);
+}
+
+/** 停止当前投屏（传入 sessionId 时原生忽略已过期会话的停止请求，不传时兼容旧壳） */
+export async function stopCast(sessionId?: string): Promise<void> {
+  const params = sessionId && sessionId.trim().length > 0 ? { sessionId: sessionId.trim() } : {};
+  await callCastBridge('stop', params, 10_000);
 }
 
 /** 查询电视当前播放进度与状态 */

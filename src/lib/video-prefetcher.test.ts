@@ -229,3 +229,173 @@ describe('缓存 key 归一（代理形态根相对地址）', () => {
     expect(parsed.segments[0].url).toBe(loaderUrl);
   });
 });
+
+describe('VideoPrefetcher 投屏停拉与取消传播', () => {
+  it('停预取时中止仍在加载的清单', async () => {
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        signal = init?.signal;
+        return new Promise<Response>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      })
+    );
+    const pf = new VideoPrefetcher();
+    pf.ensure({ m3u8Url: 'https://media.test/a.m3u8', currentTime: 0, episodeKey: 's:v:0' });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    pf.stop();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('1 小时 720 个 5 秒分片源：投屏停预取后 30 秒无新增分片请求，普通暂停仍可无限预取', async () => {
+    vi.useFakeTimers();
+    const SEG_COUNT = 720;
+    const BASE = 'https://media.test/hour/';
+    const M3U8 = `${BASE}index.m3u8`;
+    const PLAYLIST = [
+      '#EXTM3U',
+      ...Array.from({ length: SEG_COUNT }, (_, i) => `#EXTINF:5,\n${BASE}seg${i + 1}.ts`),
+    ].join('\n');
+
+    let segRequests = 0;
+    let abortedRequests = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        if (url.includes('.m3u8')) {
+          return Promise.resolve(new Response(PLAYLIST, { status: 200 }));
+        }
+        segRequests += 1;
+        return new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            abortedRequests += 1;
+            reject(new Error('aborted'));
+            return;
+          }
+          const timer = setTimeout(() => {
+            resolve(new Response(new ArrayBuffer(64), { status: 200 }));
+          }, 220);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              abortedRequests += 1;
+              reject(new Error('aborted'));
+            },
+            { once: true }
+          );
+        });
+      })
+    );
+
+    const pf = new VideoPrefetcher();
+    // 1) 普通暂停（horizonSeconds = 0）：正常无限预取推进
+    pf.ensure({ m3u8Url: M3U8, currentTime: 300, episodeKey: 's:v:0', horizonSeconds: 0 });
+    await vi.advanceTimersByTimeAsync(500);
+    const beforeStop = segRequests;
+    expect(beforeStop).toBeGreaterThan(0);
+
+    // 2) 投屏成功触发 stop()：已发出的请求被取消，之后 30 秒内零新增分片请求
+    pf.stop();
+    expect(abortedRequests).toBeGreaterThan(0);
+    const atStop = segRequests;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(segRequests).toBe(atStop);
+    expect(pf.getStats().state).toBe('idle');
+
+    // 3) 投屏结束后的普通暂停（horizonSeconds = 0）：仍可恢复无限预取
+    pf.ensure({ m3u8Url: M3U8, currentTime: 320, episodeKey: 's:v:0', horizonSeconds: 0 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(segRequests).toBeGreaterThan(atStop);
+    pf.stop();
+  });
+
+  it('等待节流或缓存查询期间被重建，旧任务复核 generation 与 signal 不借用新控制器', async () => {
+    const PLAYLIST_A = ['#EXTM3U', '#EXTINF:5,', 'https://media.test/old1.ts', '#EXTINF:5,', 'https://media.test/old2.ts'].join('\n');
+    const PLAYLIST_B = ['#EXTM3U', '#EXTINF:5,', 'https://media.test/new1.ts'].join('\n');
+
+    let resolveCacheCheck: ((v: Response | undefined) => void) | null = null;
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal('caches', {
+      open: vi.fn(async () => ({
+        match: vi.fn((key: string | Request) => {
+          const url = typeof key === 'string' ? key : key.url;
+          if (url.includes('old1.ts')) {
+            return new Promise<Response | undefined>((resolve) => {
+              resolveCacheCheck = resolve;
+            });
+          }
+          return Promise.resolve(undefined);
+        }),
+        put: vi.fn(async () => {}),
+      })),
+      delete: vi.fn(async () => {}),
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        fetchedUrls.push(url);
+        if (url.endsWith('/a.m3u8')) return new Response(PLAYLIST_A, { status: 200 });
+        if (url.endsWith('/b.m3u8')) return new Response(PLAYLIST_B, { status: 200 });
+        return new Response(new ArrayBuffer(16), { status: 200 });
+      })
+    );
+
+    const pf = new VideoPrefetcher();
+    pf.ensure({ m3u8Url: 'https://media.test/a.m3u8', currentTime: 0, episodeKey: 's:v:0', concurrency: 1 });
+    await vi.waitFor(() => expect(resolveCacheCheck).not.toBeNull());
+
+    // 在旧任务阻塞于缓存查询时：先 stop 再开启新一轮任务（产生新 AbortController）
+    pf.stop();
+    pf.ensure({ m3u8Url: 'https://media.test/b.m3u8', currentTime: 0, episodeKey: 's:v:1', concurrency: 1 });
+    await vi.waitFor(() => expect(pf.getStats().state).toBe('done'));
+
+    // 此时放行旧任务的缓存查询，旧 worker 必须识别过期，不得借用新控制器拉取 old1.ts
+    resolveCacheCheck!(undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(fetchedUrls).toContain('https://media.test/new1.ts');
+    expect(fetchedUrls).not.toContain('https://media.test/old1.ts');
+    expect(fetchedUrls).not.toContain('https://media.test/old2.ts');
+  });
+
+  it('等待节流挂起期间被 stop 并重开，旧 worker 唤醒后不拉取旧分片', async () => {
+    const PLAYLIST_A = ['#EXTM3U', '#EXTINF:5,', 'https://media.test/throttled-old.ts'].join('\n');
+    const PLAYLIST_B = ['#EXTM3U', '#EXTINF:5,', 'https://media.test/throttled-new.ts'].join('\n');
+    const fetchedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        fetchedUrls.push(url);
+        if (url.endsWith('/ta.m3u8')) return new Response(PLAYLIST_A, { status: 200 });
+        if (url.endsWith('/tb.m3u8')) return new Response(PLAYLIST_B, { status: 200 });
+        return new Response(new ArrayBuffer(16), { status: 200 });
+      })
+    );
+
+    const pf = new VideoPrefetcher();
+    pf.setThrottled(true);
+    pf.ensure({ m3u8Url: 'https://media.test/ta.m3u8', currentTime: 0, episodeKey: 's:v:0', concurrency: 1 });
+    await vi.waitFor(() => expect(pf.getStats().state).toBe('running'));
+    expect(fetchedUrls).toEqual(['https://media.test/ta.m3u8']);
+
+    // 停掉旧任务、解除节流并启动新任务：旧 worker 被 releaseWaiters 唤醒后不得继续拉旧分片
+    pf.stop();
+    pf.setThrottled(false);
+    pf.ensure({ m3u8Url: 'https://media.test/tb.m3u8', currentTime: 0, episodeKey: 's:v:1', concurrency: 1 });
+    await vi.waitFor(() => expect(pf.getStats().state).toBe('done'));
+
+    expect(fetchedUrls).toContain('https://media.test/throttled-new.ts');
+    expect(fetchedUrls).not.toContain('https://media.test/throttled-old.ts');
+  });
+});
+
