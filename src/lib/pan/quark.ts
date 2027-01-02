@@ -206,7 +206,7 @@ async function fetchHlsVariants(cookie: string, fid: string): Promise<PanHlsVari
       body: {
         fid,
         resolutions: 'normal,low,high,super,2k,4k',
-        supports: 'm3u8',
+        supports: 'fmp4,m3u8',
       },
       timeoutMs: 8_000,
     });

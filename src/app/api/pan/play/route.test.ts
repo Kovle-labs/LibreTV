@@ -112,5 +112,63 @@ describe('POST /api/pan/play (personal-only & multi-quality)', () => {
     expect(isAllowedPanStreamUrl(session!, 'https://video.drive.quark.cn/a/1080.m3u8')).toBe(true);
     expect(isAllowedPanStreamUrl(session!, 'https://video.drive.quark.cn/a/720.m3u8')).toBe(true);
     expect(isAllowedPanStreamUrl(session!, 'https://cdn.quark.cn/file/demo.mkv')).toBe(true);
+    // mkv 不生成浏览器直链代理兜底
+    expect((json as { proxyDirectUrl?: string }).proxyDirectUrl).toBeUndefined();
+  });
+
+  it('无 HLS 转码流时为 .mov / .mp4 等浏览器可播容器返回 proxyDirectUrl 兜底', async () => {
+    const movFile = { ...SAMPLE_FILE, filename: 'E01.mov', size: 2.77e9 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/file/sort') && url.includes('pdir_fid=0')) {
+          return new Response(
+            JSON.stringify({ code: 0, data: { list: [{ fid: 'temp_dir', file_name: 'LibreTV_Temp', dir: true }] } })
+          );
+        }
+        if (url.includes('/file/sort') && url.includes('pdir_fid=temp_dir')) {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: { list: [{ fid: 'saved_mov', file_name: 'E01.mov', dir: false, size: 2.77e9 }] },
+            })
+          );
+        }
+        if (url.includes('/file/download')) {
+          return new Response(
+            JSON.stringify({ code: 0, data: [{ download_url: 'https://cdn.quark.cn/file/e01_blob' }] })
+          );
+        }
+        if (url.includes('/file/v2/play')) {
+          return new Response(JSON.stringify({ code: 0, data: { video_list: [] } }));
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      })
+    );
+
+    const req = new Request('http://localhost/api/pan/play', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Pan-Cookie': '__pus=PERSONAL_COOKIE',
+      },
+      body: JSON.stringify({ panFile: movFile, withWebProxy: true }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      proxyHlsUrl?: string;
+      proxyDirectUrl?: string;
+      castSessionToken?: string;
+    };
+    expect(json.proxyHlsUrl).toBeUndefined();
+    expect(json.proxyDirectUrl).toContain('/api/pan/stream?t=');
+    expect(json.proxyDirectUrl).toContain('&native=1&ext=mov');
+
+    const session = getPanStreamSession(json.castSessionToken || '');
+    expect(session).not.toBeNull();
+    expect(isAllowedPanStreamUrl(session!, 'https://cdn.quark.cn/file/e01_blob')).toBe(true);
   });
 });
