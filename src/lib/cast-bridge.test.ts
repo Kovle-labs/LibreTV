@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { buildDirectCastTarget, isPrivateLanUrl, isPublicHlsUrl } from './cast-bridge';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildDirectCastTarget,
+  getCastBackgroundNotice,
+  getCastHealth,
+  isPrivateLanUrl,
+  isPublicHlsUrl,
+  playCast,
+  stopCast,
+  type CastHealth,
+} from './cast-bridge';
 
 describe('isPrivateLanUrl', () => {
   it('识别常见局域网私网与本地域名地址', () => {
@@ -61,5 +70,168 @@ describe('buildDirectCastTarget', () => {
       contentType: 'video/mp4',
       protocolInfo: 'http-get:*:video/mp4:*',
     });
+  });
+});
+
+interface FakeBridgeRequest {
+  id: string;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+function installFakeCastWindow(
+  handler: (req: FakeBridgeRequest) => { ok: boolean; payload: unknown }
+): FakeBridgeRequest[] {
+  const calls: FakeBridgeRequest[] = [];
+  const win = {
+    libretvCast: {
+      request(raw: string) {
+        const req = JSON.parse(raw) as FakeBridgeRequest;
+        calls.push(req);
+        const res = handler(req);
+        queueMicrotask(() => {
+          win.__libretvCastResponse?.(req.id, res.ok, JSON.stringify(res.payload));
+        });
+      },
+    },
+    __libretvCastResponse: undefined as
+      | ((id: string, ok: boolean, payload: string) => void)
+      | undefined,
+  };
+  vi.stubGlobal('window', win);
+  return calls;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('playCast / getCastHealth / stopCast 新旧壳兼容与快照校验', () => {
+  it('旧壳 play 仅返回 mode 时不含 sessionId，且不会触发 getCastHealth', async () => {
+    const calls = installFakeCastWindow((req) => {
+      if (req.method === 'play') {
+        return { ok: true, payload: { mode: 'relay' } };
+      }
+      return { ok: false, payload: { error: `unsupported ${req.method}` } };
+    });
+
+    const played = await playCast({
+      deviceId: 'tv-1',
+      url: 'https://media.test/api/cast/stream?token=a',
+      title: 'Demo',
+      contentType: 'video/mpeg',
+      protocolInfo: 'http-get:*:video/mpeg:*',
+      mode: 'relay',
+    });
+
+    expect(played).toEqual({ mode: 'relay' });
+    expect(played.sessionId).toBeUndefined();
+    expect(calls.map((c) => c.method)).toEqual(['play']);
+    expect(calls.some((c) => c.method === 'getCastHealth')).toBe(false);
+  });
+
+  it('新壳返回 sessionId 时可读取合法 CastHealth 快照并保留任务 3/4 可选字段', async () => {
+    const calls = installFakeCastWindow((req) => {
+      if (req.method === 'play') {
+        return { ok: true, payload: { mode: 'relay', sessionId: 'sess-1' } };
+      }
+      if (req.method === 'getCastHealth') {
+        return {
+          ok: true,
+          payload: {
+            sessionId: 'sess-1',
+            background: 'active',
+            transport: 'ts',
+            lastWriteAt: 1700000000000,
+            pendingBytes: 65536,
+            position: 120,
+            sampledAt: 1700000001000,
+          },
+        };
+      }
+      return { ok: true, payload: {} };
+    });
+
+    const played = await playCast({
+      deviceId: 'tv-1',
+      url: 'https://media.test/api/cast/stream?token=a',
+      title: 'Demo',
+      contentType: 'video/mpeg',
+      protocolInfo: 'http-get:*:video/mpeg:*',
+      mode: 'relay',
+    });
+    expect(played).toEqual({ mode: 'relay', sessionId: 'sess-1' });
+
+    const health = await getCastHealth(played.sessionId!);
+    expect(health).toEqual({
+      sessionId: 'sess-1',
+      background: 'active',
+      transport: 'ts',
+      lastWriteAt: 1700000000000,
+      pendingBytes: 65536,
+      position: 120,
+      sampledAt: 1700000001000,
+    });
+    expect(calls[1]).toMatchObject({ method: 'getCastHealth', params: { sessionId: 'sess-1' } });
+  });
+
+  it('getCastHealth 拒绝空 sessionId、不匹配的 ID、未知状态与未知传输类型', async () => {
+    let nextPayload: unknown = {};
+    const calls = installFakeCastWindow(() => ({ ok: true, payload: nextPayload }));
+
+    await expect(getCastHealth('')).rejects.toThrow();
+    expect(calls.length).toBe(0);
+
+    nextPayload = { sessionId: 'other-id', background: 'active', transport: 'ts' };
+    await expect(getCastHealth('sess-1')).rejects.toThrow();
+
+    nextPayload = { sessionId: 'sess-1', background: 'mystery', transport: 'ts' };
+    await expect(getCastHealth('sess-1')).rejects.toThrow();
+
+    nextPayload = { sessionId: 'sess-1', background: 'active', transport: 'rtsp' };
+    await expect(getCastHealth('sess-1')).rejects.toThrow();
+
+    nextPayload = { sessionId: 'sess-1', background: 'active', transport: 'ts', fault: 'unknown' };
+    await expect(getCastHealth('sess-1')).rejects.toThrow();
+  });
+
+  it('stopCast 支持可选 sessionId 且无参时兼容旧壳', async () => {
+    const calls = installFakeCastWindow(() => ({ ok: true, payload: {} }));
+
+    await stopCast();
+    await stopCast('sess-1');
+
+    expect(calls[0]).toMatchObject({ method: 'stop', params: {} });
+    expect(calls[1]).toMatchObject({ method: 'stop', params: { sessionId: 'sess-1' } });
+  });
+});
+
+describe('getCastBackgroundNotice', () => {
+  const makeHealth = (background: CastHealth['background']): CastHealth => ({
+    sessionId: 'sess-1',
+    background,
+    transport: 'ts',
+  });
+
+  it('按后台保活状态返回面板提示文案', () => {
+    expect(getCastBackgroundNotice(makeHealth('pending'))).toEqual({
+      tone: 'info',
+      text: '后台保护申请中',
+    });
+    expect(getCastBackgroundNotice(makeHealth('failed'))).toEqual({
+      tone: 'warning',
+      text: '后台保护不可用，锁屏可能中断',
+    });
+    expect(getCastBackgroundNotice(makeHealth('cancelled'))).toEqual({
+      tone: 'warning',
+      text: '后台保护不可用，锁屏可能中断',
+    });
+    expect(getCastBackgroundNotice(makeHealth('suspended'))).toEqual({
+      tone: 'warning',
+      text: '后台保护不可用，锁屏可能中断',
+    });
+    expect(getCastBackgroundNotice(makeHealth('active'))).toBeNull();
+    expect(getCastBackgroundNotice(makeHealth('unused'))).toBeNull();
+    expect(getCastBackgroundNotice(null)).toBeNull();
   });
 });

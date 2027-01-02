@@ -1,4 +1,5 @@
 import { http, socket } from '@kit.NetworkKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { url as arkUrl, util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sleep } from './NetUtils';
@@ -39,6 +40,25 @@ interface ParsedByteRange {
 interface ProbedRangeMedia {
   totalLength: number;
   contentType: string;
+}
+
+interface HlsSegment {
+  url: string;
+  duration: number;
+  seq: number;
+  keyUri: string;
+  keyIvHex: string;
+}
+
+interface HlsVariant {
+  bandwidth: number;
+  url: string;
+}
+
+interface ParsedMediaPlaylist {
+  isMaster: boolean;
+  variants: HlsVariant[];
+  segments: HlsSegment[];
 }
 
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
@@ -284,6 +304,178 @@ function rewriteHlsPlaylist(
   return out.join('\n');
 }
 
+function parseHlsAttr(line: string, name: string): string {
+  const reQuoted = new RegExp(name + '="([^"]*)"', 'i');
+  const mq = line.match(reQuoted);
+  if (mq !== null && mq.length >= 2) {
+    return mq[1].trim();
+  }
+  const reBare = new RegExp(name + '=([^,\\s]+)', 'i');
+  const mb = line.match(reBare);
+  if (mb !== null && mb.length >= 2) {
+    return mb[1].trim();
+  }
+  return '';
+}
+
+function parseHlsPlaylist(text: string, baseUrl: string): ParsedMediaPlaylist {
+  const lines = text.split(/\r?\n/);
+  const variants: HlsVariant[] = [];
+  const segments: HlsSegment[] = [];
+  let isMaster = false;
+  let pendingBandwidth = 0;
+  let hasStreamInf = false;
+  let mediaSequence = 0;
+  let segOffset = 0;
+  let pendingDuration = 0;
+  let curKeyUri = '';
+  let curKeyIvHex = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-STREAM-INF')) {
+      isMaster = true;
+      hasStreamInf = true;
+      const bwStr = parseHlsAttr(trimmed, 'BANDWIDTH');
+      const bw = parseInt(bwStr, 10);
+      pendingBandwidth = isNaN(bw) ? 0 : bw;
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+      const val = parseInt(trimmed.slice('#EXT-X-MEDIA-SEQUENCE:'.length).trim(), 10);
+      if (!isNaN(val) && val >= 0) {
+        mediaSequence = val;
+      }
+      continue;
+    }
+    if (trimmed.startsWith('#EXT-X-KEY:')) {
+      const method = parseHlsAttr(trimmed, 'METHOD').toUpperCase();
+      if (method === 'NONE' || method.length === 0) {
+        curKeyUri = '';
+        curKeyIvHex = '';
+      } else if (method === 'AES-128') {
+        const uri = parseHlsAttr(trimmed, 'URI');
+        curKeyUri = uri.length > 0 ? resolveHlsRelativeUrl(baseUrl, uri) : '';
+        curKeyIvHex = parseHlsAttr(trimmed, 'IV');
+      }
+      continue;
+    }
+    if (trimmed.startsWith('#EXTINF:')) {
+      const rawDur = trimmed.slice('#EXTINF:'.length).split(',')[0].trim();
+      const dur = parseFloat(rawDur);
+      pendingDuration = !isNaN(dur) && isFinite(dur) && dur > 0 ? dur : 4;
+      continue;
+    }
+    if (trimmed.startsWith('#')) {
+      continue;
+    }
+    const absUrl = resolveHlsRelativeUrl(baseUrl, trimmed);
+    if (hasStreamInf) {
+      hasStreamInf = false;
+      if (isSafeUpstreamSegmentUrl(absUrl)) {
+        variants.push({ bandwidth: pendingBandwidth, url: absUrl });
+      }
+      pendingBandwidth = 0;
+      continue;
+    }
+    if (isSafeUpstreamSegmentUrl(absUrl)) {
+      segments.push({
+        url: absUrl,
+        duration: pendingDuration > 0 ? pendingDuration : 4,
+        seq: mediaSequence + segOffset,
+        keyUri: curKeyUri,
+        keyIvHex: curKeyIvHex,
+      });
+    }
+    segOffset += 1;
+    pendingDuration = 0;
+  }
+
+  return { isMaster: isMaster, variants: variants, segments: segments };
+}
+
+function buildHlsIvBytes(ivHex: string, seq: number): Uint8Array {
+  const iv = new Uint8Array(16);
+  const cleaned = ivHex.trim().toLowerCase().replace(/^0x/, '');
+  if (cleaned.length > 0) {
+    const padded = cleaned.length < 32 ? '0'.repeat(32 - cleaned.length) + cleaned : cleaned.slice(cleaned.length - 32);
+    for (let i = 0; i < 16; i++) {
+      const byteVal = parseInt(padded.slice(i * 2, i * 2 + 2), 16);
+      iv[i] = isNaN(byteVal) ? 0 : byteVal;
+    }
+    return iv;
+  }
+  // RFC 8216: 未显式指定 IV 时，使用 128 位大端序 Media Sequence Number
+  let n = seq >= 0 ? Math.floor(seq) : 0;
+  for (let i = 15; i >= 8 && n > 0; i--) {
+    iv[i] = n % 256;
+    n = Math.floor(n / 256);
+  }
+  return iv;
+}
+
+async function decryptAes128Cbc(
+  cipherBytes: Uint8Array,
+  keyBytes: Uint8Array,
+  ivBytes: Uint8Array
+): Promise<Uint8Array> {
+  const symKeyGen = cryptoFramework.createSymKeyGenerator('AES128');
+  const symKey = await symKeyGen.convertKey({ data: keyBytes });
+  const cipher = cryptoFramework.createCipher('AES128|CBC|PKCS7');
+  const ivParams: cryptoFramework.IvParamsSpec = {
+    algName: 'IvParamsSpec',
+    iv: { data: ivBytes },
+  };
+  await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, ivParams);
+  const result = await cipher.doFinal({ data: cipherBytes });
+  return result.data;
+}
+
+/**
+ * 剥离采集站伪装图片头（PNG/GIF/BMP）并按 188 字节对齐 MPEG-TS 包：
+ * 扫描前 8KB 找到首个连续 0x47 同步字节位置，并裁齐尾部不足 188 字节的残片，防止拼流错位花屏。
+ */
+function extractAlignedTsBuffer(raw: Uint8Array): ArrayBuffer | null {
+  const len = raw.byteLength;
+  if (len < 188) {
+    return null;
+  }
+  const scanLimit = Math.min(len - 188, 8192);
+  let startOffset = -1;
+  for (let i = 0; i <= scanLimit; i++) {
+    if (raw[i] !== 0x47) {
+      continue;
+    }
+    if (i + 376 < len) {
+      if (raw[i + 188] === 0x47 && raw[i + 376] === 0x47) {
+        startOffset = i;
+        break;
+      }
+    } else if (i + 188 < len) {
+      if (raw[i + 188] === 0x47) {
+        startOffset = i;
+        break;
+      }
+    } else {
+      startOffset = i;
+      break;
+    }
+  }
+  if (startOffset < 0) {
+    return null;
+  }
+  const usable = len - startOffset;
+  const alignedLen = usable - (usable % 188);
+  if (alignedLen < 188) {
+    return null;
+  }
+  const baseStart = raw.byteOffset + startOffset;
+  return raw.buffer.slice(baseStart, baseStart + alignedLen);
+}
+
 function toHeaderRecord(obj: Object): Record<string, Object> {
   if (typeof obj === 'string') {
     try {
@@ -320,6 +512,10 @@ export class LocalRelay {
   private relayPath: string = '';
   private hlsSegPath: string = '';
   private isHlsMode: boolean = false;
+  private isHlsToTsMode: boolean = false;
+  private startSeconds: number = 0;
+  private cachedHlsSegments: HlsSegment[] | null = null;
+  private hlsKeyCache: Map<string, Uint8Array> = new Map<string, Uint8Array>();
   private allowedHlsUrls: Set<string> = new Set<string>();
   private targetUrl: string = '';
   private contentType: string = '';
@@ -337,10 +533,18 @@ export class LocalRelay {
     return 'http://' + ip + ':' + this.port + this.relayPath;
   }
 
-  async start(url: string, contentType: string, headers?: Record<string, string>): Promise<void> {
+  async start(
+    url: string,
+    contentType: string,
+    headers?: Record<string, string>,
+    startSeconds: number = 0
+  ): Promise<void> {
     await this.stop();
     this.targetUrl = url;
     this.contentType = contentType;
+    this.startSeconds = startSeconds > 0 ? Math.floor(startSeconds) : 0;
+    this.cachedHlsSegments = null;
+    this.hlsKeyCache.clear();
     this.probedMedia = null;
     this.customHeaders = {};
     if (headers !== undefined) {
@@ -351,8 +555,10 @@ export class LocalRelay {
     }
     this.pathId = util.generateRandomUUID(true).replace(/-/g, '');
     const lowerCt = contentType.toLowerCase();
-    const lowerUrl = url.toLowerCase();
-    this.isHlsMode = lowerCt.indexOf('mpegurl') >= 0 || lowerUrl.indexOf('.m3u8') >= 0;
+    const lowerUrlPath = url.toLowerCase().split('?')[0];
+    // AirPlay 1 原生 HLS 中继（mpegurl）vs DLNA 手机本地 HLS→连续 TS 拼流（video/mpeg + .m3u8）
+    this.isHlsMode = lowerCt.indexOf('mpegurl') >= 0;
+    this.isHlsToTsMode = !this.isHlsMode && lowerUrlPath.endsWith('.m3u8');
     this.allowedHlsUrls.clear();
     if (this.isHlsMode) {
       this.relayPath = '/r/' + this.pathId + '/index.m3u8';
@@ -393,6 +599,10 @@ export class LocalRelay {
     this.relayPath = '';
     this.hlsSegPath = '';
     this.isHlsMode = false;
+    this.isHlsToTsMode = false;
+    this.startSeconds = 0;
+    this.cachedHlsSegments = null;
+    this.hlsKeyCache.clear();
     this.allowedHlsUrls.clear();
     this.probedMedia = null;
     this.customHeaders = {};
@@ -1150,6 +1360,172 @@ export class LocalRelay {
         respondHead().catch((): void => {
           if (!closed && !closing) {
             writeHead('502 Bad Gateway', 'text/plain', '', '', '');
+            closeConnection();
+          }
+        });
+        return;
+      }
+      // 采集站公网 HLS 点播：手机端本地直拉国内 CDN 分片（支持嵌套清单/AES-128/伪装图片头剥离 + 1 片预取 + TCP 背压）
+      // 拼成连续 MPEG-TS 喂给 DLNA 电视，彻底绕过海外云服务器带宽瓶颈
+      if (this.isHlsToTsMode) {
+        const fetchBytesWithRetry = async (target: string, maxLimit: number, readTimeoutMs: number): Promise<Uint8Array | null> => {
+          for (let attempt = 0; attempt < 3 && !closed && !closing; attempt++) {
+            const reqObj = http.createHttp();
+            activeRequest = reqObj;
+            this.requests.set(conn.clientId, reqObj);
+            let retryable = false;
+            try {
+              const res = await reqObj.request(target, {
+                method: http.RequestMethod.GET,
+                header: buildUpstreamHeaders(),
+                expectDataType: http.HttpDataType.ARRAY_BUFFER,
+                maxLimit: maxLimit,
+                connectTimeout: 10000,
+                readTimeout: readTimeoutMs,
+                usingCache: false,
+              });
+              if (closed || closing) {
+                return null;
+              }
+              const code: number = res.responseCode;
+              if (code >= 200 && code < 300 && res.result instanceof ArrayBuffer) {
+                return new Uint8Array(res.result as ArrayBuffer);
+              }
+              retryable = code >= 500 || code === 429;
+            } catch (e) {
+              retryable = true;
+            } finally {
+              destroyRequest();
+            }
+            if (!retryable || attempt >= 2) {
+              break;
+            }
+            await sleep(attempt === 0 ? 300 : 700);
+          }
+          return null;
+        };
+
+        const loadMediaSegments = async (): Promise<HlsSegment[]> => {
+          if (this.cachedHlsSegments !== null && this.cachedHlsSegments.length > 0) {
+            return this.cachedHlsSegments;
+          }
+          let curUrl = this.targetUrl;
+          for (let hop = 0; hop < 3 && !closed && !closing; hop++) {
+            const raw = await fetchBytesWithRetry(curUrl, RANGE_MAX_LIMIT_BYTES, 15000);
+            if (raw === null || raw.byteLength === 0) {
+              return [];
+            }
+            const text = decoder.decodeToString(raw);
+            const parsed = parseHlsPlaylist(text, curUrl);
+            if (parsed.isMaster && parsed.variants.length > 0) {
+              let best = parsed.variants[0];
+              for (let i = 1; i < parsed.variants.length; i++) {
+                if (parsed.variants[i].bandwidth > best.bandwidth) {
+                  best = parsed.variants[i];
+                }
+              }
+              curUrl = best.url;
+              continue;
+            }
+            if (parsed.segments.length > 0) {
+              this.cachedHlsSegments = parsed.segments;
+              return parsed.segments;
+            }
+            return [];
+          }
+          return [];
+        };
+
+        const fetchSegmentTs = async (seg: HlsSegment): Promise<ArrayBuffer | null> => {
+          let bytes = await fetchBytesWithRetry(seg.url, HLS_MAX_LIMIT_BYTES, 20000);
+          if (bytes === null || bytes.byteLength === 0 || closed || closing) {
+            return null;
+          }
+          if (seg.keyUri.length > 0) {
+            let keyBytes = this.hlsKeyCache.get(seg.keyUri);
+            if (keyBytes === undefined) {
+              const fetchedKey = await fetchBytesWithRetry(seg.keyUri, 4096, 10000);
+              if (fetchedKey === null || fetchedKey.byteLength !== 16) {
+                return null;
+              }
+              keyBytes = fetchedKey;
+              this.hlsKeyCache.set(seg.keyUri, keyBytes);
+            }
+            try {
+              const ivBytes = buildHlsIvBytes(seg.keyIvHex, seg.seq);
+              bytes = await decryptAes128Cbc(bytes, keyBytes, ivBytes);
+            } catch (e) {
+              hilog.warn(0x0000, 'LibreTV', 'Relay HLS AES-128 decrypt failed: %{public}s', String(e));
+              return null;
+            }
+          }
+          return extractAlignedTsBuffer(bytes);
+        };
+
+        const runHlsToTs = async (): Promise<void> => {
+          const segments = await loadMediaSegments();
+          if (closed || closing) {
+            return;
+          }
+          if (segments.length === 0) {
+            hilog.warn(0x0000, 'LibreTV', 'Relay HLS->TS empty playlist');
+            sendErrorResponse(502);
+            closeConnection();
+            return;
+          }
+          let startIdx = 0;
+          if (this.startSeconds > 0) {
+            let acc = 0;
+            for (let i = 0; i < segments.length; i++) {
+              if (acc + segments[i].duration > this.startSeconds) {
+                startIdx = i;
+                break;
+              }
+              acc += segments[i].duration;
+              startIdx = i;
+            }
+          }
+          const head = 'HTTP/1.1 200 OK\r\n' +
+            'Content-Type: video/mpeg\r\n' +
+            'transferMode.dlna.org: Streaming\r\n' +
+            'Connection: close\r\n' +
+            'Cache-Control: no-store\r\n\r\n';
+          const headOk = await sendDirect(head);
+          if (!headOk) {
+            return;
+          }
+          hilog.info(
+            0x0000,
+            'LibreTV',
+            'Relay HLS->TS streaming segs=%{public}d startIdx=%{public}d startSec=%{public}d',
+            segments.length,
+            startIdx,
+            this.startSeconds
+          );
+          let nextTask: Promise<ArrayBuffer | null> = fetchSegmentTs(segments[startIdx]);
+          for (let i = startIdx; i < segments.length && !closed && !closing; i++) {
+            const curBuf = await nextTask;
+            if (closed || closing) {
+              break;
+            }
+            if (i + 1 < segments.length) {
+              nextTask = fetchSegmentTs(segments[i + 1]);
+            }
+            if (curBuf === null || curBuf.byteLength === 0) {
+              continue;
+            }
+            const ok = await sendBufferChunked(curBuf);
+            if (!ok) {
+              return;
+            }
+          }
+          closeConnection();
+        };
+
+        runHlsToTs().catch((err: Object): void => {
+          hilog.warn(0x0000, 'LibreTV', 'Relay HLS->TS error: %{public}s', String(err));
+          if (!closed && !closing) {
+            sendErrorResponse(502);
             closeConnection();
           }
         });

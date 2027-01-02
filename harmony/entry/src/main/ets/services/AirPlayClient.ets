@@ -155,7 +155,7 @@ export async function airplayPlay(
 ): Promise<void> {
   const pos = startPosition > 0 && startPosition < 1 ? startPosition : 0;
   const payload = 'Content-Location: ' + mediaUrl + '\nStart-Position: ' + pos.toFixed(6) + '\n';
-  hilog.info(0x0000, 'LibreTV', 'AirPlay play base=%{public}s url=%{public}s', baseUrl, mediaUrl);
+  hilog.info(0x0000, 'LibreTV', 'cast_airplay_play sid=%{public}s pos=%{public}d', sessionId, Math.floor(pos));
   await airplayRequest(baseUrl, '/play', http.RequestMethod.POST, sessionId, payload, 'text/parameters', 12000);
 }
 

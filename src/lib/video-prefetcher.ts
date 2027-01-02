@@ -160,6 +160,9 @@ export class VideoPrefetcher {
     this.generation += 1;
     this.abort.abort();
     this.releaseWaiters();
+    this.descriptor = undefined;
+    this.windowFromTime = 0;
+    this.windowToTime = 0;
     this.setState({ state: 'idle', cached: 0, total: 0, bytes: 0 });
   }
 
@@ -194,8 +197,8 @@ export class VideoPrefetcher {
     for (const resolve of waiters) resolve();
   }
 
-  private waitForResume(generation: number): Promise<void> {
-    if (!this.throttled || generation !== this.generation) return Promise.resolve();
+  private waitForResume(generation: number, signal: AbortSignal): Promise<void> {
+    if (!this.throttled || generation !== this.generation || signal.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       this.waiters.push(resolve);
     });
@@ -205,7 +208,10 @@ export class VideoPrefetcher {
     const generation = ++this.generation;
     this.abort.abort();
     this.releaseWaiters();
-    this.abort = new AbortController();
+    const controller = new AbortController();
+    this.abort = controller;
+    const { signal } = controller;
+    const isStale = () => generation !== this.generation || signal.aborted;
     this.onProgress = options.onProgress;
     this.descriptor = descriptor;
     this.currentTime = options.currentTime;
@@ -215,9 +221,9 @@ export class VideoPrefetcher {
 
     let parsed: ParsedPlaylist;
     try {
-      parsed = await parseM3u8Playlist(options.m3u8Url);
+      parsed = await parseM3u8Playlist(options.m3u8Url, 0, undefined, { signal });
     } catch (err) {
-      if (generation !== this.generation) return;
+      if (isStale()) return;
       this.setState({
         state: 'error',
         cached: 0,
@@ -227,7 +233,7 @@ export class VideoPrefetcher {
       });
       return;
     }
-    if (generation !== this.generation) return;
+    if (isStale()) return;
     if (parsed.byterange) {
       this.setState({ state: 'error', cached: 0, total: 0, bytes: 0, message: '该集使用 BYTERANGE 分片，不支持本地缓存' });
       return;
@@ -266,14 +272,17 @@ export class VideoPrefetcher {
 
     const worker = async (): Promise<void> => {
       while (cursor < taskQueue.length) {
-        if (generation !== this.generation) return;
-        await this.waitForResume(generation);
+        if (isStale()) return;
+        await this.waitForResume(generation, signal);
+        if (isStale()) return;
         const task = taskQueue[cursor++];
         if (!task) return;
         const key = buildSegmentCacheKey(task.url);
         // 窗口重建 / seek / 暂停（horizon=0）都会把早已缓存过的分片重新排进队列。
         // 命中直接跳过网络；touchMeta 刷新 LRU，避免「命中越多越容易被淘汰」。
-        if (await hasCachedSegment(key)) {
+        const cachedHit = await hasCachedSegment(key);
+        if (isStale()) return;
+        if (cachedHit) {
           void touchMeta(key);
           cached += 1;
           this.setState({ state: 'running', cached, total: taskQueue.length, bytes });
@@ -281,10 +290,11 @@ export class VideoPrefetcher {
         }
         const started = performance.now();
         try {
-          const res = await fetch(task.url, { signal: this.abort.signal, headers: { Accept: '*/*' } });
+          const res = await fetch(task.url, { signal, headers: { Accept: '*/*' } });
+          if (isStale()) return;
           if (!res.ok) continue;
           const buffer = await res.arrayBuffer();
-          if (generation !== this.generation) return;
+          if (isStale()) return;
           const costMs = performance.now() - started;
           const result = await putCachedSegmentResilient(key, buffer, {
             episodeKey: options.episodeKey,
@@ -292,6 +302,7 @@ export class VideoPrefetcher {
             costMs,
             settings,
           });
+          if (isStale()) return;
           if (result === 'ok') {
             cached += 1;
             bytes += buffer.byteLength;
@@ -299,12 +310,14 @@ export class VideoPrefetcher {
           } else if (result === 'quota') {
             this.setState({ state: 'done', cached, total: taskQueue.length, bytes, message: '存储空间已满，已停止预取' });
             this.generation += 1; // 终止其他 worker
+            controller.abort();
             return;
           }
         } catch {
           // 单分片失败不中断队列（网络抖动/源限流），播放侧有自己的重试
-          if (generation !== this.generation) return;
+          if (isStale()) return;
         }
+        if (isStale()) return;
         // 周期性触发 LRU 淘汰（写放大与配额的双保险）
         if (Date.now() - lastEvict > EVICT_INTERVAL_MS) {
           lastEvict = Date.now();
@@ -314,7 +327,7 @@ export class VideoPrefetcher {
     };
 
     await Promise.all(Array.from({ length: concurrency }, worker));
-    if (generation !== this.generation) return;
+    if (isStale()) return;
     this.setState({
       state: 'done',
       cached,

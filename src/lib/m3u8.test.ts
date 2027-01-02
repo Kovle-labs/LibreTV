@@ -308,4 +308,45 @@ describe('parseM3u8Playlist · 片头广告剔除', () => {
     const parsed = await parseM3u8Playlist('https://cdn.example.com/a.m3u8', 0, undefined, { stripLeadAd: false });
     expect(parsed.segments).toHaveLength(2);
   });
+
+  it('将 AbortSignal 透传到主清单与递归子清单 fetch，并在中止时拒绝', async () => {
+    const master = ['#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720', '720p.m3u8'].join('\n');
+    const media = ['#EXTM3U', '#EXTINF:5,', 'seg1.ts'].join('\n');
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const controller = new AbortController();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        seenSignals.push(init?.signal);
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        if (url.endsWith('master.m3u8')) return new Response(master, { status: 200 });
+        return new Response(media, { status: 200 });
+      })
+    );
+
+    const parsed = await parseM3u8Playlist('https://cdn.example.com/master.m3u8', 0, undefined, {
+      signal: controller.signal,
+    });
+    expect(parsed.segments).toHaveLength(1);
+    expect(seenSignals).toEqual([controller.signal, controller.signal]);
+
+    // 中止主清单返回后的子清单请求
+    const abort2 = new AbortController();
+    const childFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : (input as Request).url;
+      if (url.endsWith('master.m3u8')) {
+        abort2.abort();
+        return new Response(master, { status: 200 });
+      }
+      if (init?.signal?.aborted) throw new Error('aborted');
+      return new Response(media, { status: 200 });
+    });
+    vi.stubGlobal('fetch', childFetch);
+
+    await expect(
+      parseM3u8Playlist('https://cdn.example.com/master.m3u8', 0, undefined, { signal: abort2.signal })
+    ).rejects.toThrow();
+    expect(childFetch).toHaveBeenCalledTimes(1);
+  });
 });
