@@ -49,6 +49,74 @@ export function disposeCastBridge(): void {
   }
 }
 
+function isPrivateOrReservedHost(rawHost: string): boolean {
+  let host = rawHost.toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, host.length - 1);
+  }
+  if (
+    host.length === 0 ||
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (host.indexOf(':') >= 0) {
+    // 拦截 IPv6 环回、链路本地与私网 ULA（fc/fd/fe80..febf）
+    return host === '::' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe8') ||
+      host.startsWith('fe9') ||
+      host.startsWith('fea') ||
+      host.startsWith('feb') ||
+      host.startsWith('::ffff:127.') ||
+      host.startsWith('::ffff:10.') ||
+      host.startsWith('::ffff:192.168.');
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4 !== null) {
+    const a = parseInt(v4[1], 10);
+    const b = parseInt(v4[2], 10);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) {
+      return true;
+    }
+    if (a === 169 && b === 254) {
+      return true;
+    }
+    if (a === 172 && b >= 16 && b <= 31) {
+      return true;
+    }
+    if (a === 192 && b === 168) {
+      return true;
+    }
+    if (a === 100 && b >= 64 && b <= 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSafePublicHlsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = arkUrl.URL.parseURL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (isPrivateOrReservedHost(parsed.hostname)) {
+      return false;
+    }
+    return parsed.pathname.toLowerCase().endsWith('.m3u8');
+  } catch (e) {
+    return false;
+  }
+}
+
 function isAllowedPanCastUrl(rawUrl: string): boolean {
   try {
     const parsed = arkUrl.URL.parseURL(rawUrl);
@@ -120,11 +188,12 @@ async function execute(req: BridgeRequest): Promise<string> {
     if (deviceId.length === 0 || url.length === 0) {
       throw new Error('缺少投屏参数');
     }
-    // 仅允许云端签名投屏地址或可信网盘 CDN（夸克/UC/115），防止网页通过 Bridge 推送任意内网地址
+    // 仅允许云端签名投屏地址、可信网盘 CDN（夸克/UC/115）或公网 HLS (.m3u8)，防止网页通过 Bridge 探测内网
     const isHttp = url.startsWith('http://') || url.startsWith('https://');
     const isCloudCast = url.indexOf('/api/cast/stream?') >= 0;
     const isAllowedPanCdn = isAllowedPanCastUrl(url);
-    if (!isHttp || (!isCloudCast && !isAllowedPanCdn)) {
+    const isPublicHls = isSafePublicHlsUrl(url);
+    if (!isHttp || (!isCloudCast && !isAllowedPanCdn && !isPublicHls)) {
       throw new Error('无效的投屏地址');
     }
     const usedMode = await controller.play(

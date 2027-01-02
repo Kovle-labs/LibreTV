@@ -1,5 +1,5 @@
 import { http, socket } from '@kit.NetworkKit';
-import { util } from '@kit.ArkTS';
+import { url as arkUrl, util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { sleep } from './NetUtils';
 
@@ -184,6 +184,68 @@ function resolveHlsRelativeUrl(baseUrl: string, rel: string): string {
   return dir + trimmed;
 }
 
+const DEFAULT_UPSTREAM_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+
+function isSafeUpstreamSegmentUrl(rawUrl: string): boolean {
+  try {
+    const parsed = arkUrl.URL.parseURL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    let host = parsed.hostname.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.slice(1, host.length - 1);
+    }
+    if (
+      host.length === 0 ||
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.lan') ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    if (host.indexOf(':') >= 0) {
+      return !(
+        host === '::' ||
+        host.startsWith('fc') ||
+        host.startsWith('fd') ||
+        host.startsWith('fe8') ||
+        host.startsWith('fe9') ||
+        host.startsWith('fea') ||
+        host.startsWith('feb')
+      );
+    }
+    const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4 !== null) {
+      const a = parseInt(v4[1], 10);
+      const b = parseInt(v4[2], 10);
+      if (a === 0 || a === 10 || a === 127 || a >= 224) {
+        return false;
+      }
+      if (a === 169 && b === 254) {
+        return false;
+      }
+      if (a === 172 && b >= 16 && b <= 31) {
+        return false;
+      }
+      if (a === 192 && b === 168) {
+        return false;
+      }
+      if (a === 100 && b >= 64 && b <= 127) {
+        return false;
+      }
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function rewriteHlsPlaylist(
   playlist: string,
   baseUrl: string,
@@ -191,6 +253,9 @@ function rewriteHlsPlaylist(
   allowedUrls: Set<string>
 ): string {
   const register = (absUrl: string): string => {
+    if (!isSafeUpstreamSegmentUrl(absUrl)) {
+      return absUrl;
+    }
     if (allowedUrls.size < 8000) {
       allowedUrls.add(absUrl);
     }
@@ -484,9 +549,16 @@ export class LocalRelay {
 
     const buildUpstreamHeaders = (range?: string): Record<string, string> => {
       const headers: Record<string, string> = {};
+      let hasUa = false;
       const keys = Object.keys(this.customHeaders);
       for (let i = 0; i < keys.length; i++) {
         headers[keys[i]] = this.customHeaders[keys[i]];
+        if (keys[i].toLowerCase() === 'user-agent') {
+          hasUa = true;
+        }
+      }
+      if (!hasUa) {
+        headers['User-Agent'] = DEFAULT_UPSTREAM_UA;
       }
       if (range !== undefined && range.length > 0) {
         headers['Range'] = range;
