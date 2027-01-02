@@ -26,7 +26,8 @@ export type IconName =
   | 'gear'
   | 'home'
   | 'menu'
-  | 'cast';
+  | 'cast'
+  | 'airplay';
 
 const PATHS: Record<IconName, ReactNode> = {
   close: <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />,
@@ -159,6 +160,23 @@ const PATHS: Record<IconName, ReactNode> = {
         strokeLinejoin="round"
         strokeWidth={2}
         d="M3 12.75a.75.75 0 0 1 .75.75 7.5 7.5 0 0 0 7.5 7.5.75.75 0 0 1 0 1.5A9 9 0 0 1 2.25 13.5.75.75 0 0 1 3 12.75Zm0-3a.75.75 0 0 1 .75.75 10.5 10.5 0 0 0 10.5 10.5.75.75 0 0 1 0 1.5A12 12 0 0 1 2.25 10.5.75.75 0 0 1 3 9.75Z"
+      />
+    </>
+  ),
+  /** 隔空播放（AirPlay） */
+  airplay: (
+    <>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"
+      />
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={2}
+        d="m12 15 5 6H7l5-6Z"
       />
     </>
   ),

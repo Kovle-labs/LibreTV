@@ -18,6 +18,8 @@ const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => 
 });
 import { LiveChannelList, type LiveChannelItem } from '@/components/live-channel-list';
 import { LiveEpgPanel } from '@/components/live-epg-panel';
+import { AirPlayButton } from '@/components/airplay-button';
+import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
@@ -54,6 +56,8 @@ function LiveContent() {
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
+  const airplayTriggerRef = useRef<(() => boolean) | null>(null);
   /** 侧栏上报的筛选排序结果（键盘换台沿此列表顺序）；ref 存储，不触发重渲染 */
   const filteredRef = useRef<LiveChannelItem[]>([]);
   /** 当前频道镜像：selectChannel 内读取最近一次播放的频道，用于记录"上一个频道" */
@@ -233,6 +237,10 @@ function LiveContent() {
                   onPrevChannel={goPrevChannel}
                   onNextChannel={goNextChannel}
                   volumeBoost={volumeBoost}
+                  onAirPlayChange={setAirplayState}
+                  onAirPlayTriggerReady={(trigger) => {
+                    airplayTriggerRef.current = trigger;
+                  }}
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black">
@@ -284,6 +292,11 @@ function LiveContent() {
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  <AirPlayButton
+                    state={airplayState}
+                    onTrigger={() => airplayTriggerRef.current?.() ?? false}
+                    variant="icon"
+                  />
                   <button
                     className={cn(
                       'rounded-md p-2 transition-colors',
