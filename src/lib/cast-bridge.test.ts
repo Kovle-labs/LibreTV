@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDirectCastTarget, isPrivateLanUrl } from './cast-bridge';
+import { buildDirectCastTarget, isPrivateLanUrl, isPublicHlsUrl } from './cast-bridge';
 
 describe('isPrivateLanUrl', () => {
   it('识别常见局域网私网与本地域名地址', () => {
@@ -17,6 +17,24 @@ describe('isPrivateLanUrl', () => {
     expect(isPrivateLanUrl('http://127.0.0.1:8080/live.ts')).toBe(false);
     expect(isPrivateLanUrl('http://localhost:8080/live.ts')).toBe(false);
     expect(isPrivateLanUrl('rtsp://192.168.1.1/stream')).toBe(false);
+  });
+});
+
+describe('isPublicHlsUrl', () => {
+  it('允许公网 http/https 的 .m3u8 地址', () => {
+    expect(isPublicHlsUrl('https://cdn.example.com/vod/2026/index.m3u8?token=abc')).toBe(true);
+    expect(isPublicHlsUrl('http://v.example.org/play/master.M3U8')).toBe(true);
+  });
+
+  it('拒绝非 m3u8、私网、回环及保留地址', () => {
+    expect(isPublicHlsUrl('https://cdn.example.com/video.mp4')).toBe(false);
+    expect(isPublicHlsUrl('http://192.168.0.10/live/index.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('http://127.0.0.1:8080/index.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('http://localhost/index.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('http://169.254.169.254/latest.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('http://100.64.0.1/index.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('http://nas.local/index.m3u8')).toBe(false);
+    expect(isPublicHlsUrl('file:///tmp/index.m3u8')).toBe(false);
   });
 });
 
