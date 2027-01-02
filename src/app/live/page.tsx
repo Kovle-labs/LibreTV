@@ -52,6 +52,7 @@ function LiveContent() {
   const liveFavorites = useAppStore((s) => s.liveFavorites);
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const volumeBoost = useAppStore((s) => s.volumeBoost);
+  const ambientGlow = useAppStore((s) => s.ambientGlow);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const { checked, verified, setupRequired, openLogin } = useAuth();
   const autoLoginOpenedRef = useRef(false);
@@ -270,7 +271,12 @@ function LiveContent() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* 主栏：播放器 + 信息条 + 节目单 */}
           <div className="min-w-0">
-            <div className="aspect-video bg-black rounded-lg overflow-hidden">
+            <div
+              className={cn(
+                'aspect-video bg-black rounded-xl overflow-hidden player-ambient-stage',
+                ambientGlow && 'ambient-on'
+              )}
+            >
               {currentUrl ? (
                 <LivePlayer
                   url={currentUrl}
@@ -307,7 +313,7 @@ function LiveContent() {
 
             {/* 频道信息条：移动端上下两行（完整展示频道名 + 独立操作行），桌面端单行左右排布 */}
             {currentChannel && (
-              <div className="bg-surface-raised border border-line rounded-lg p-3 mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
+              <div className="bg-card border border-line rounded-xl shadow-sm p-3 mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="w-10 h-10 shrink-0 rounded bg-chip flex items-center justify-center overflow-hidden">
                     {logo && !logoFailed ? (
@@ -457,7 +463,7 @@ function LiveContent() {
 
             {/* 节目单：仅当该频道配置了 EPG 元数据时展示，避免空白占位块 */}
             {currentChannel && (currentChannel.epg || currentChannel.tvgId) && (
-              <section className="bg-surface-raised border border-line rounded-lg p-3 mt-3">
+              <section className="bg-card border border-line rounded-xl shadow-sm p-3.5 mt-3">
                 <h2 className="text-sm font-semibold text-content mb-2.5">节目单</h2>
                 <LiveEpgPanel epgUrl={currentChannel.epg} tvgId={currentChannel.tvgId} />
               </section>

@@ -112,7 +112,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
           )}
           <ul className="space-y-2">
             {visible.map((item) => (
-              <HistoryItem key={`${item.sourceKey}_${item.vodId}`} item={item} />
+              <HistoryItem key={`${item.sourceKey}_${item.vodId}`} item={item} onNavigate={onClose} />
             ))}
           </ul>
         </>
@@ -135,7 +135,7 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
-function HistoryItem({ item }: { item: HistoryEntry }) {
+function HistoryItem({ item, onNavigate }: { item: HistoryEntry; onNavigate: () => void }) {
   // 精确订阅：整份 useAppStore() 会让每条历史在任意 store 变化（搜索健康度、测活写回等）时重渲染
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -195,8 +195,9 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
       <Link
         href={href}
         onClick={() => {
-          // 点击即同步一次时间戳，置顶最近观看
+          // 点击即同步一次时间戳，置顶最近观看，并立即关闭常驻历史抽屉
           upsertHistory({ ...item, timestamp: Date.now() }).catch(() => {});
+          onNavigate();
         }}
         className="block bg-card hover:bg-hover rounded-lg p-3 pr-10 transition-colors"
       >

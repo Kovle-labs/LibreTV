@@ -327,10 +327,19 @@ function HomeContent() {
         )}
 
         {/* 搜索区 */}
-        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : 'mt-8 mb-8')}>
+        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : 'mt-6 sm:mt-10 mb-8')}>
           {!urlQuery && (
-            <header className="text-center mb-6">
-              <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
+            <header className="text-center mb-5 space-y-2">
+              <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight brand-gradient">LibreTV</h1>
+              {totalSearchSources > 0 && (
+                <p className="inline-flex items-center gap-2 text-xs text-muted">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-success shadow-[0_0_8px_rgb(var(--c-success))]" />
+                  <span>
+                    {querySources.length} 个点播源
+                    {enabledPanSources.length > 0 ? ` · ${enabledPanSources.length} 个网盘 4K 源已就绪` : '已就绪'}
+                  </span>
+                </p>
+              )}
             </header>
           )}
           {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
@@ -344,11 +353,11 @@ function HomeContent() {
             >
               <div
                 className={cn(
-                  'flex items-stretch min-h-12 pl-4 border',
-                  'transition-[background-color,border-color,border-radius] duration-200',
+                  'flex items-stretch min-h-12 pl-4 border shadow-md',
+                  'transition-all duration-200',
                   searchHistory.visible
-                    ? 'rounded-t-xl rounded-b-none border-accent border-b-line bg-surface-raised'
-                    : 'rounded-xl border-line bg-chip focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40'
+                    ? 'rounded-t-2xl rounded-b-none border-accent border-b-line bg-surface-raised'
+                    : 'rounded-2xl border-line glass-surface focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25 focus-within:-translate-y-0.5'
                 )}
               >
                 <input
@@ -391,9 +400,9 @@ function HomeContent() {
                 <button
                   type="submit"
                   className={cn(
-                    'btn-primary shrink-0 px-4 font-medium transition-[background-color,filter] active:brightness-90',
+                    'btn-primary shrink-0 px-5 font-semibold !shadow-none hover:!translate-y-0 active:brightness-95',
                     '!rounded-l-none',
-                    searchHistory.visible ? '!rounded-tr-xl !rounded-br-none' : '!rounded-r-xl'
+                    searchHistory.visible ? '!rounded-tr-2xl !rounded-br-none' : '!rounded-r-2xl'
                   )}
                 >
                   <Icon name="search" className="w-4 h-4" />
@@ -418,16 +427,16 @@ function HomeContent() {
         {/* 搜索结果 */}
         {urlQuery && (
           <section aria-label="搜索结果" className="mb-10">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm text-muted">
-                “<span className="text-content">{urlQuery}</span>” 的搜索结果
+            <div className="relative overflow-hidden rounded-xl border border-line bg-card/85 px-3.5 py-2.5 mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-sm text-muted min-w-0 truncate">
+                “<span className="text-content font-semibold">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
-                  <span className="text-faint">
+                  <span className="text-faint tabular-nums">
                     （已就绪 {streamedOutcomes.length}/{totalSearchSources} 个源…）
                   </span>
                 ) : (
                   searchQuery.data && (
-                    <span className="text-faint">
+                    <span className="text-faint tabular-nums">
                       （
                       {filtersActive ? `显示 ${filteredGroups.length} / ${groups.length} 部影片` : `${groups.length} 部影片`}
                       {' · '}
@@ -436,6 +445,15 @@ function HomeContent() {
                   )
                 )}
               </h2>
+              {totalSearchSources > 0 && isSearching && (
+                <div
+                  aria-hidden
+                  className="stream-progress-bar absolute inset-x-0 bottom-0 h-0.5"
+                  style={{
+                    transform: `scaleX(${Math.max(0.08, streamedOutcomes.length / totalSearchSources)})`,
+                  }}
+                />
+              )}
             </div>
 
             {failures.length > 0 && (
@@ -646,10 +664,11 @@ function HomeContent() {
                 {filteredGroups.length > 0 ? (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-stretch">
-                      {visibleGroups.map((group) => (
+                      {visibleGroups.map((group, idx) => (
                         <AggregatedCard
                           key={group.key}
                           group={group}
+                          index={idx}
                           sources={querySources}
                           onOpen={(g) => setDetailGroupKey(g.key)}
                         />
@@ -901,32 +920,45 @@ function ContinueWatchingCard({
   return (
     <Link
       href={href}
-      className="shrink-0 w-56 sm:w-64 card hover:border-accent/50 transition-colors flex items-center gap-2.5 p-2"
+      className="group shrink-0 w-56 sm:w-64 card card-cinema hover:border-accent/55 flex items-center gap-2.5 p-2"
     >
-      <div className="w-11 h-15 aspect-[2/3] shrink-0 rounded bg-chip overflow-hidden flex items-center justify-center">
+      <div className="relative w-11 h-15 aspect-[2/3] shrink-0 rounded-lg bg-chip overflow-hidden flex items-center justify-center">
         {item.pic && !imgFailed ? (
           <SmartImage
             url={item.pic}
             mode={imageProxyMode}
             customProxy={customImageProxy}
             alt=""
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
             onExhausted={() => setImgFailed(true)}
           />
         ) : (
           <Icon name="clock" className="w-4 h-4 text-faint" />
         )}
+        <span
+          aria-hidden
+          className="absolute inset-0 bg-black/45 flex items-center justify-center text-white opacity-0 scale-75 group-hover:opacity-100 group-hover:scale-100 transition-all duration-200"
+        >
+          <svg className="w-4 h-4 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24">
+            <path d="M8 5v14l11-7z" />
+          </svg>
+        </span>
       </div>
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-medium text-content truncate">{item.title}</p>
-        <p className="text-[11px] text-faint truncate mt-0.5">
+        <p className="text-xs font-semibold text-content truncate group-hover:text-accent transition-colors">
+          {item.title}
+        </p>
+        <p className="text-[11px] text-muted truncate mt-0.5 tabular-nums">
           {item.totalEpisodes > 0 ? `第 ${item.episodeIndex + 1} 集` : '继续播放'}
           {hasPercent ? ` · ${formatTime(item.playbackPosition)}` : ''}
         </p>
-        <p className="text-[10px] text-faint/80 truncate mt-0.5">{sourceName}</p>
+        <p className="text-[10px] text-faint truncate mt-0.5">{sourceName}</p>
         {hasPercent && (
-          <div className="mt-1 h-1 rounded-full bg-chip overflow-hidden">
-            <div className="h-full bg-accent" style={{ width: `${percent}%` }} />
+          <div className="mt-1.5 h-1 rounded-full bg-chip overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-accent to-pink-500 transition-all duration-300"
+              style={{ width: `${percent}%` }}
+            />
           </div>
         )}
       </div>

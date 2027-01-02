@@ -88,13 +88,13 @@ export function LiveEpgPanel({ epgUrl, tvgId }: { epgUrl?: string; tvgId?: strin
             <p className="text-xs text-muted mt-1.5 leading-relaxed animate-fade-in">{current.desc}</p>
           )}
           {/* 已播进度条 */}
-          <div className="mt-2.5 h-1 rounded-full bg-chip overflow-hidden">
+          <div className="mt-2.5 h-1.5 rounded-full bg-chip overflow-hidden">
             <div
-              className="h-full bg-accent rounded-full transition-all duration-500"
+              className="h-full bg-gradient-to-r from-accent to-pink-500 rounded-full transition-all duration-500"
               style={{ width: `${progress}%` }}
             />
           </div>
-          <div className="flex justify-between text-[10px] text-faint mt-1">
+          <div className="flex justify-between text-[10px] text-faint mt-1 tabular-nums">
             <span>{fmtTime(current.start)}</span>
             <span>{Math.round(progress)}%</span>
             <span>{fmtTime(current.stop)}</span>
