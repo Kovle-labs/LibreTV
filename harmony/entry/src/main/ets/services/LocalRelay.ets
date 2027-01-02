@@ -112,7 +112,7 @@ export class LocalRelay {
         this.customHeaders[keys[i]] = headers[keys[i]];
       }
     }
-    this.pathId = Date.now().toString(36) + Math.floor(Math.random() * 0x7fffffff).toString(36);
+    this.pathId = util.generateRandomUUID(true).replace(/-/g, '');
     const lowerCt = contentType.toLowerCase();
     const ext = lowerCt.indexOf('matroska') >= 0
       ? '.mkv'
@@ -527,7 +527,7 @@ export class LocalRelay {
       }
       headerParsed = true;
       const req = parseRelayRequest(headerText);
-      hilog.info(0x0000, 'LibreTV', 'Relay TV request %{public}s %{public}s range=%{public}s', req.method, req.path, req.range);
+      hilog.info(0x0000, 'LibreTV', 'Relay TV request %{public}s %{private}s range=%{public}s', req.method, req.path, req.range);
       if (req.path !== this.relayPath) {
         writeHead('404 Not Found', 'text/plain', '', '', '');
         closeConnection();

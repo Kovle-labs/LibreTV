@@ -26,6 +26,10 @@ export interface HistoryEntry {
   playbackPosition: number;
   duration: number;
   timestamp: number;
+  /** 网盘条目元数据（用于从观看历史回看网盘 4K 资源） */
+  panProvider?: string;
+  panShare?: string;
+  panPwd?: string;
 }
 
 export interface ProgressEntry {
@@ -214,6 +218,29 @@ export async function clearLiveProbeResultsDb(): Promise<void> {
 
 // —— 配置导入导出（兼容旧版 LibreTV-Settings JSON 结构的导出格式） ——
 
+/** 导出配置前剥离敏感的网盘 Cookie，防止用户分享配置 JSON 时意外泄露账号凭据（H3） */
+export function stripSensitiveFromExportSettings(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as {
+      state?: { panAccounts?: Record<string, Record<string, unknown>> };
+      [k: string]: unknown;
+    };
+    if (parsed?.state?.panAccounts && typeof parsed.state.panAccounts === 'object') {
+      const sanitized: Record<string, Record<string, unknown>> = {};
+      for (const [provider, cfg] of Object.entries(parsed.state.panAccounts)) {
+        if (cfg && typeof cfg === 'object') {
+          sanitized[provider] = { ...cfg, cookie: '' };
+        }
+      }
+      parsed.state.panAccounts = sanitized;
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    // 非 JSON 时原样返回
+  }
+  return raw;
+}
+
 export async function exportConfig(): Promise<string> {
   // 导出前 flush：把节流缓冲中的最新设置落盘，避免导出的是 800ms 前的旧快照
   flushPendingPersist();
@@ -223,7 +250,7 @@ export async function exportConfig(): Promise<string> {
   const data: Record<string, unknown> = {
     viewingHistory: JSON.stringify(history),
   };
-  if (settings) data[PERSIST_KEY] = settings;
+  if (settings) data[PERSIST_KEY] = stripSensitiveFromExportSettings(settings);
 
   return JSON.stringify({
     name: 'LibreTV-Settings',

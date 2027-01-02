@@ -1,15 +1,22 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
+import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8With } from '@/lib/m3u8';
-import { getPanStreamSession, isAllowedPanStreamUrl } from '@/lib/pan/stream-session';
+import {
+  getPanStreamSession,
+  isAllowedPanStreamUrl,
+  registerPanStreamUrl,
+} from '@/lib/pan/stream-session';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 /**
  * 网盘 Web 播放代理（仅在用户开启「浏览器内直接播放」时使用）：
  * - 通过内存短时 token 附加网盘所需的 Cookie / User-Agent / Referer，解决夸克 CDN 的 412 与 CORS 限制；
- * - 若返回的是 m3u8 清单，自动把子分片 URI 重写回本代理；
- * - 完整透传 Range 请求头，支持进度条拖动。
+ * - 严格按会话精确 URL 白名单校验（绝不通配 *.quark.cn），防止借共享 Cookie 越权读取网盘私密 API；
+ * - 走 fetchWithSafeRedirects 逐跳 SSRF 校验；
+ * - 改写 m3u8 清单时自动将子分片/密钥 URL 注册进当前会话白名单并透传 Range。
  */
 export async function GET(req: Request) {
   const guarded = guardRequest(req);
@@ -32,9 +39,8 @@ export async function GET(req: Request) {
   if (range) upstreamHeaders.Range = range;
 
   try {
-    const upstream = await fetch(target, {
+    const { res: upstream, finalUrl } = await fetchWithSafeRedirects(target, {
       headers: upstreamHeaders,
-      redirect: 'follow',
       signal: req.signal,
     });
 
@@ -48,12 +54,14 @@ export async function GET(req: Request) {
     const contentType = upstream.headers.get('content-type') || '';
     const isM3u8 =
       /mpegurl|m3u8/i.test(contentType) ||
+      finalUrl.toLowerCase().includes('.m3u8') ||
       target.toLowerCase().includes('.m3u8');
 
     if (isM3u8) {
       const text = await upstream.text();
-      const base = upstream.url || target;
+      const base = finalUrl || target;
       const rewritten = rewriteM3u8With(text, base, (absUrl) => {
+        registerPanStreamUrl(session, absUrl);
         return `/api/pan/stream?t=${encodeURIComponent(token)}&u=${encodeURIComponent(absUrl)}`;
       });
       return new Response(rewritten, {

@@ -255,6 +255,9 @@ export function SwitchSourceModal({
         title: c.result.name || currentTitle,
         sourceUrl: c.source.url,
         detail: c.source.detail,
+        panProvider: c.result.pan?.provider,
+        panShare: c.result.pan?.shareUrl,
+        panPwd: c.result.pan?.sharePwd,
       })
     );
   };

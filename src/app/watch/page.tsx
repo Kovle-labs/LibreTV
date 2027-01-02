@@ -250,6 +250,9 @@ function WatchContent() {
         title: videoTitle,
         pic: detailQuery.data?.videoInfo?.cover,
         episodeIndex: currentIndex,
+        panProvider: isPanMode ? panProvider : undefined,
+        panShare: isPanMode ? panShare : undefined,
+        panPwd: isPanMode && panPwd ? panPwd : undefined,
         totalEpisodes: episodes.length,
         playbackPosition: 0,
         duration: 0,
@@ -389,10 +392,10 @@ function WatchContent() {
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
             <CastButton
-              url={isPanMode ? (panStream?.directUrl || currentUrl) : currentUrl}
+              url={isPanMode && panStream?.headers?.Cookie ? panStream.directUrl : currentUrl}
               title={videoTitle}
               disableRelay={isPanMode}
-              directHeaders={isPanMode ? panStream?.headers : undefined}
+              directHeaders={isPanMode && panStream?.headers?.Cookie ? panStream.headers : undefined}
               directFilename={isPanMode ? panStream?.filename : undefined}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}

@@ -14,6 +14,7 @@ final class LocalStreamProxy {
     private var fallbackContentType: String = "video/mp4"
     private var upstreamHeaders: [String: String] = [:]
     private var activeWorkers: [ObjectIdentifier: RelayWorker] = [:]
+    private let maxConcurrentWorkers = 16
 
     func start(url: String, contentType: String, headers: [String: String]) async throws -> String {
         stop()
@@ -100,7 +101,7 @@ final class LocalStreamProxy {
     }
 
     private func accept(connection: NWConnection) {
-        guard let target = targetUrl else {
+        guard let target = targetUrl, activeWorkers.count < maxConcurrentWorkers else {
             connection.cancel()
             return
         }
@@ -118,7 +119,7 @@ final class LocalStreamProxy {
         worker.start()
     }
 
-    /// 读取手机 Wi-Fi（en0）的局域网 IPv4 地址
+    /// 读取手机 Wi-Fi（en0）的局域网 IPv4 地址；判空 ifa_addr 并跳过蜂窝/VPN 虚拟网卡（M7）
     static func getWiFiIPv4() -> String? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
@@ -128,31 +129,35 @@ final class LocalStreamProxy {
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let iface = current.pointee
-            let family = iface.ifa_addr.pointee.sa_family
-            if family == UInt8(AF_INET) {
-                let name = String(cString: iface.ifa_name)
-                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(
-                    iface.ifa_addr,
-                    socklen_t(iface.ifa_addr.pointee.sa_len),
-                    &hostname,
-                    socklen_t(hostname.count),
-                    nil,
-                    0,
-                    NI_NUMERICHOST
-                ) == 0 {
-                    let ip = String(cString: hostname)
-                    if ip != "127.0.0.1" && !ip.hasPrefix("169.254.") {
-                        if name == "en0" {
-                            return ip
-                        }
-                        if fallbackIp == nil {
-                            fallbackIp = ip
-                        }
+            ptr = iface.ifa_next
+            guard let addr = iface.ifa_addr else { continue }
+            guard addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            let name = String(cString: iface.ifa_name)
+            if name.hasPrefix("pdp_ip") || name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("lo") {
+                continue
+            }
+
+            var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(
+                addr,
+                socklen_t(addr.pointee.sa_len),
+                &hostname,
+                socklen_t(hostname.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            ) == 0 {
+                let ip = String(cString: hostname)
+                if ip != "127.0.0.1" && !ip.hasPrefix("169.254.") {
+                    if name == "en0" {
+                        return ip
+                    }
+                    if fallbackIp == nil {
+                        fallbackIp = ip
                     }
                 }
             }
-            ptr = iface.ifa_next
         }
         return fallbackIp
     }
@@ -173,8 +178,11 @@ private final class RelayWorker: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private var isHeadOnly = false
     private var closed = false
+    private var isSuspended = false
     private var pendingBytes = 0
-    private let maxPendingBytes = 24 * 1024 * 1024
+    private let highWatermark = 4 * 1024 * 1024
+    private let lowWatermark = 1 * 1024 * 1024
+    private let maxPendingBytes = 32 * 1024 * 1024
 
     init(
         connection: NWConnection,
@@ -341,6 +349,11 @@ private final class RelayWorker: NSObject, URLSessionDataDelegate {
             return
         }
         sendChunk(data, finishAfter: false)
+        // 真实背压限流（H4）：待发数据超过高水位时暂停上游拉取，避免 4K 全速下载打爆缓冲断流
+        if !isSuspended && pendingBytes >= highWatermark {
+            isSuspended = true
+            dataTask.suspend()
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -363,6 +376,11 @@ private final class RelayWorker: NSObject, URLSessionDataDelegate {
                 self.pendingBytes = max(0, self.pendingBytes - size)
                 if err != nil || finishAfter {
                     self.cancel()
+                    return
+                }
+                if self.isSuspended && self.pendingBytes <= self.lowWatermark {
+                    self.isSuspended = false
+                    self.task?.resume()
                 }
             }
         )

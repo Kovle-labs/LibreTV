@@ -29,7 +29,7 @@ export function mergeSetCookies(existing: Map<string, string>, setCookies: strin
     if (eq <= 0) continue;
     const name = firstPart.slice(0, eq).trim();
     const val = firstPart.slice(eq + 1).trim();
-    if (name && val !== undefined) {
+    if (name && val) {
       existing.set(name, val);
     }
   }

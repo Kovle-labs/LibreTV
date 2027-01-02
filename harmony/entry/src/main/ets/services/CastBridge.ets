@@ -1,4 +1,5 @@
 import { webview } from '@kit.ArkWeb';
+import { url as arkUrl } from '@kit.ArkTS';
 import {
   BridgeError,
   BridgeRequest,
@@ -48,20 +49,21 @@ export function disposeCastBridge(): void {
   }
 }
 
-function isAllowedPanCastUrl(url: string): boolean {
-  if (!url.startsWith('https://')) {
+function isAllowedPanCastUrl(rawUrl: string): boolean {
+  try {
+    const parsed = arkUrl.URL.parseURL(rawUrl);
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host.endsWith('.quark.cn') ||
+      host.endsWith('.uc.cn') ||
+      host.endsWith('.115.com') ||
+      host.endsWith('.115cdn.net') ||
+      host.endsWith('.115cdn.com');
+  } catch (e) {
     return false;
   }
-  const rest = url.slice('https://'.length);
-  const slashIdx = rest.indexOf('/');
-  const hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-  const colonIdx = hostPort.indexOf(':');
-  const host = (colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort).toLowerCase();
-  return host.endsWith('.quark.cn') ||
-    host.endsWith('.uc.cn') ||
-    host.endsWith('.115.com') ||
-    host.endsWith('.115cdn.net') ||
-    host.endsWith('.115cdn.com');
 }
 
 function respond(id: string, ok: boolean, payload: string): void {
