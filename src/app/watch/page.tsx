@@ -479,7 +479,7 @@ function WatchContent() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
-          <div>
+          <div className="min-w-0">
             <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
                 <PlayerShell
@@ -576,12 +576,16 @@ function WatchContent() {
             </div>
 
             {isPanMode && panStream && (
-              <div className="mt-3 rounded-lg border border-line bg-surface-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <span className="text-emerald-400 font-medium mr-2">夸克 4K</span>
-                  <span className="text-muted truncate">{panStream.filename}</span>
+              <div className="mt-3 rounded-lg border border-line bg-surface-raised px-3 py-2.5 flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between text-xs overflow-hidden">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="shrink-0 whitespace-nowrap rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    夸克 4K
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-muted" title={panStream.filename}>
+                    {panStream.filename}
+                  </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 xl:shrink-0">
                   <a
                     href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`}
                     className="btn-ghost btn-sm text-xs"
@@ -679,7 +683,7 @@ function WatchContent() {
           </div>
 
           {/* 剧集侧栏 */}
-          <aside className="bg-surface-raised rounded-lg p-3 h-fit">
+          <aside className="min-w-0 bg-surface-raised rounded-lg p-3 h-fit">
             <div className="flex items-center justify-between gap-2 mb-2.5">
               <h2 className="text-sm font-semibold text-content">
                 剧集列表{episodes.length > 0 && `（${episodes.length}）`}
