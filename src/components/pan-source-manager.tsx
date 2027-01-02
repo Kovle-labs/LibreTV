@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/client-api';
+import { hasCastBridge } from '@/lib/cast-bridge';
+import { copyToClipboard } from '@/lib/clipboard';
 import { formatFileSize } from '@/lib/pan/driver';
 import { useAppStore } from '@/lib/store';
 import type { PanVerifyResult } from '@/lib/types';
@@ -28,50 +30,64 @@ export function PanSourceManager() {
   const [verifying, setVerifying] = useState(false);
   const [verifyInfo, setVerifyInfo] = useState<PanVerifyResult | null>(null);
 
-  // 夸克 App 扫码登录状态
+  // 夸克 App 快捷/扫码登录状态
   const [qrLoading, setQrLoading] = useState(false);
   const [qrToken, setQrToken] = useState('');
+  const [qrUrl, setQrUrl] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrStatus, setQrStatus] = useState<'idle' | 'waiting' | 'scanned' | 'expired'>('idle');
+  const [inNativeApp, setInNativeApp] = useState(false);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollInFlightRef = useRef(false);
   const pollGenRef = useRef(0);
+  const pollCleanupRef = useRef<(() => void) | null>(null);
   const maxTempFilesRef = useRef(maxTempFiles);
   maxTempFilesRef.current = maxTempFiles;
 
-  const stopQrPoll = () => {
+  useEffect(() => {
+    setInNativeApp(hasCastBridge());
+  }, []);
+
+  const stopQrPoll = useCallback(() => {
     pollGenRef.current += 1;
     pollInFlightRef.current = false;
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-  };
+    if (pollCleanupRef.current) {
+      pollCleanupRef.current();
+      pollCleanupRef.current = null;
+    }
+  }, []);
 
   const closeQr = () => {
     stopQrPoll();
     setQrToken('');
+    setQrUrl('');
     setQrDataUrl('');
     setQrStatus('idle');
   };
 
-  useEffect(() => () => stopQrPoll(), []);
+  useEffect(() => () => stopQrPoll(), [stopQrPoll]);
 
   const startQrLogin = async () => {
     stopQrPoll();
     const gen = pollGenRef.current;
     setQrLoading(true);
     setQrToken('');
+    setQrUrl('');
     setQrDataUrl('');
     setQrStatus('idle');
     try {
       const started = await api.panQrStart('quark');
       if (gen !== pollGenRef.current) return;
       setQrToken(started.token);
+      setQrUrl(started.qrUrl);
       setQrDataUrl(started.qrDataUrl);
       setQrStatus('waiting');
 
-      pollTimerRef.current = setInterval(async () => {
+      const runPoll = async () => {
         if (pollInFlightRef.current || gen !== pollGenRef.current) return;
         pollInFlightRef.current = true;
         try {
@@ -88,6 +104,7 @@ export function PanSourceManager() {
             stopQrPoll();
             const parsedMax = Math.max(1, Math.min(100, parseInt(maxTempFilesRef.current, 10) || 10));
             setQrToken('');
+            setQrUrl('');
             setQrDataUrl('');
             setQrStatus('idle');
             setCookie(poll.cookie);
@@ -96,7 +113,7 @@ export function PanSourceManager() {
               tempDirName: 'LibreTV_Temp',
               maxTempFiles: parsedMax,
             });
-            toast(`扫码登录成功：${poll.nickname || '夸克用户'}`, 'success');
+            toast(`登录成功：${poll.nickname || '夸克用户'}`, 'success');
             try {
               const info = await api.panVerify('quark', poll.cookie);
               setVerifyInfo(info);
@@ -109,12 +126,50 @@ export function PanSourceManager() {
         } finally {
           pollInFlightRef.current = false;
         }
+      };
+
+      pollTimerRef.current = setInterval(() => {
+        void runPoll();
       }, 2000);
+
+      // 手机跳转夸克 App 确认授权后切回本页时立刻轮询，无需干等下一个周期
+      const onResume = () => {
+        if (document.visibilityState === 'visible') {
+          void runPoll();
+        }
+      };
+      const onFocus = () => {
+        void runPoll();
+      };
+      document.addEventListener('visibilitychange', onResume);
+      window.addEventListener('focus', onFocus);
+      pollCleanupRef.current = () => {
+        document.removeEventListener('visibilitychange', onResume);
+        window.removeEventListener('focus', onFocus);
+      };
     } catch (err) {
-      toast(err instanceof Error ? err.message : '获取二维码失败', 'error');
+      toast(err instanceof Error ? err.message : '获取登录凭证失败', 'error');
     } finally {
       setQrLoading(false);
     }
+  };
+
+  const handleSaveQrImage = () => {
+    if (!qrDataUrl) return;
+    const a = document.createElement('a');
+    a.href = qrDataUrl;
+    a.download = 'quark-login-qr.png';
+    a.click();
+    toast('已保存二维码，打开夸克「扫一扫 → 相册」即可登录', 'info');
+  };
+
+  const handleCopyAuthUrl = async () => {
+    if (!qrUrl) return;
+    const ok = await copyToClipboard(qrUrl);
+    toast(
+      ok ? '已复制授权链接，粘贴到夸克 App 搜索框打开即可确认登录' : '复制失败',
+      ok ? 'success' : 'error'
+    );
   };
 
   const [sourceName, setSourceName] = useState('');
@@ -210,7 +265,7 @@ export function PanSourceManager() {
         </div>
 
         <div className="space-y-3">
-          {/* 主操作：扫码登录直接放在最前，大多数用户一步到位 */}
+          {/* 主操作：手机端一键跳转夸克授权，桌面端直接扫码 */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -218,7 +273,7 @@ export function PanSourceManager() {
               disabled={qrLoading}
               onClick={startQrLogin}
             >
-              {qrLoading ? <Spinner size="sm" /> : '夸克 App 扫码登录'}
+              {qrLoading ? <Spinner size="sm" /> : '夸克 App 快捷登录'}
             </button>
             <button
               type="button"
@@ -231,22 +286,53 @@ export function PanSourceManager() {
           </div>
 
           {qrDataUrl && qrToken && (
-            <div className="rounded-lg border border-line bg-surface p-4 flex flex-col items-center gap-2.5 text-center">
+            <div className="rounded-lg border border-line bg-surface p-4 flex flex-col items-center gap-3 text-center">
+              {/* 手机端免扫码快捷入口：直接拉起夸克 App 确认页，切回本页自动完成登录 */}
+              {qrUrl && qrStatus !== 'expired' && (
+                <div className="w-full max-w-xs space-y-2">
+                  <a
+                    href={qrUrl}
+                    target={inNativeApp ? undefined : '_blank'}
+                    rel={inNativeApp ? undefined : 'noopener noreferrer'}
+                    className="btn-primary btn-sm w-full justify-center py-2"
+                  >
+                    跳转夸克 App 确认登录
+                  </a>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm flex-1 text-xs"
+                      onClick={() => { void handleCopyAuthUrl(); }}
+                    >
+                      复制授权链接
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm flex-1 text-xs"
+                      onClick={handleSaveQrImage}
+                    >
+                      保存二维码
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 桌面端或双设备直接扫码 */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={qrDataUrl}
                 alt="夸克网盘扫码登录二维码"
-                className="w-44 h-44 rounded-md bg-white p-1.5"
+                className="w-40 h-40 rounded-md bg-white p-1.5"
               />
               <p className="text-xs text-content font-medium">
-                {qrStatus === 'waiting' && '请打开手机「夸克 App」扫一扫登录'}
-                {qrStatus === 'scanned' && '已扫码，请在手机上点击「确认登录」'}
-                {qrStatus === 'expired' && '二维码已过期，请点击刷新'}
+                {qrStatus === 'waiting' && '手机点上方按钮跳转夸克确认，或用另一台设备扫码'}
+                {qrStatus === 'scanned' && '已识别，请在夸克 App 中点击「确认登录」'}
+                {qrStatus === 'expired' && '登录凭证已过期，请点击刷新'}
               </p>
               <div className="flex items-center gap-2">
                 {qrStatus === 'expired' && (
                   <button type="button" className="btn-primary btn-sm" onClick={startQrLogin}>
-                    刷新二维码
+                    刷新登录
                   </button>
                 )}
                 <button type="button" className="btn-ghost btn-sm" onClick={closeQr}>
