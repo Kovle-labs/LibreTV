@@ -178,6 +178,7 @@ export function CastButton({
   const playSeqRef = useRef(0);
   const prepareAbortRef = useRef<AbortController | null>(null);
   const volumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pauseGuardUntilRef = useRef(0);
   const onCastStartRef = useRef(onCastStart);
   const onSyncProgressRef = useRef(onSyncProgress);
   const onCastStopRef = useRef(onCastStop);
@@ -452,10 +453,12 @@ export function CastButton({
           }
         }
         const upperState = info.state.toUpperCase();
-        if (upperState === 'PAUSED_PLAYBACK') {
-          setTvPaused(true);
-        } else if (upperState === 'PLAYING') {
-          setTvPaused(false);
+        if (Date.now() >= pauseGuardUntilRef.current) {
+          if (upperState === 'PAUSED_PLAYBACK') {
+            setTvPaused(true);
+          } else if (upperState === 'PLAYING') {
+            setTvPaused(false);
+          }
         }
       } catch {
         /* 单次轮询失败忽略，避免电视短暂忙时中断界面 */
@@ -627,6 +630,7 @@ export function CastButton({
   const handleTogglePause = useCallback(async () => {
     if (!activeRef.current) return;
     setError('');
+    pauseGuardUntilRef.current = Date.now() + 3000;
     try {
       if (tvPaused) {
         await resumeCast();
@@ -636,6 +640,7 @@ export function CastButton({
         setTvPaused(true);
       }
     } catch (err) {
+      pauseGuardUntilRef.current = 0;
       setError(err instanceof Error ? err.message : '控制播放失败');
     }
   }, [tvPaused]);

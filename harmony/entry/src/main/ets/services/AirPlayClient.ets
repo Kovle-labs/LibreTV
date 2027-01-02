@@ -114,12 +114,19 @@ async function airplayRequest(
   if (contentType !== undefined && contentType.length > 0) {
     headers['Content-Type'] = contentType;
   }
+  const isPost = method === http.RequestMethod.POST;
+  const payload = body !== undefined ? body : (isPost ? '' : undefined);
+  if (isPost && (body === undefined || body.length === 0)) {
+    // 康佳 YunOS 等嵌入式 AirPlay 1 服务要求空体 POST 显式带 Content-Length: 0，
+    // 否则 HarmonyOS http.request 可能不发该头导致 /rate /scrub /stop 被忽略
+    headers['Content-Length'] = '0';
+  }
   const req = http.createHttp();
   try {
     const res = await req.request(baseUrl + path, {
       method: method,
       header: headers,
-      extraData: body !== undefined ? body : undefined,
+      extraData: payload,
       expectDataType: http.HttpDataType.STRING,
       connectTimeout: 5000,
       readTimeout: timeoutMs,
@@ -142,22 +149,22 @@ export async function airplayPlay(
   startPosition: number = 0
 ): Promise<void> {
   const pos = startPosition > 0 && startPosition < 1 ? startPosition : 0;
-  const payload = 'Content-Location: ' + mediaUrl + '\nStart-Position: ' + pos.toFixed(4) + '\n';
+  const payload = 'Content-Location: ' + mediaUrl + '\nStart-Position: ' + pos.toFixed(6) + '\n';
   hilog.info(0x0000, 'LibreTV', 'AirPlay play base=%{public}s url=%{public}s', baseUrl, mediaUrl);
   await airplayRequest(baseUrl, '/play', http.RequestMethod.POST, sessionId, payload, 'text/parameters', 12000);
 }
 
 export async function airplayPause(baseUrl: string, sessionId: string): Promise<void> {
-  await airplayRequest(baseUrl, '/rate?value=0', http.RequestMethod.POST, sessionId);
+  await airplayRequest(baseUrl, '/rate?value=0.000000', http.RequestMethod.POST, sessionId);
 }
 
 export async function airplayResume(baseUrl: string, sessionId: string): Promise<void> {
-  await airplayRequest(baseUrl, '/rate?value=1', http.RequestMethod.POST, sessionId);
+  await airplayRequest(baseUrl, '/rate?value=1.000000', http.RequestMethod.POST, sessionId);
 }
 
 export async function airplaySeek(baseUrl: string, sessionId: string, seconds: number): Promise<void> {
   const safe = Math.max(0, Math.floor(seconds));
-  await airplayRequest(baseUrl, '/scrub?position=' + safe.toString(), http.RequestMethod.POST, sessionId);
+  await airplayRequest(baseUrl, '/scrub?position=' + safe.toString() + '.000000', http.RequestMethod.POST, sessionId);
 }
 
 export async function airplayStop(baseUrl: string, sessionId: string): Promise<void> {
