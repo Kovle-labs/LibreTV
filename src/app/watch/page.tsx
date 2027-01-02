@@ -101,6 +101,8 @@ function WatchContent() {
   const [switchOpen, setSwitchOpen] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
+  /** 无 HLS 转码流时尝试浏览器原生播放直链，若浏览器无法解码则降级到外部播放器面板 */
+  const [directFallbackFailed, setDirectFallbackFailed] = useState(false);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
@@ -239,19 +241,46 @@ function WatchContent() {
     [toast]
   );
 
-  // 当前播放地址：网盘模式在开启 Web 代理时走当前选中清晰度的 /api/pan/stream；关闭时仅外部播放器（0 云流量）
+  // 换集或换新流时重置直链降级状态
+  useEffect(() => {
+    setDirectFallbackFailed(false);
+  }, [currentPanFile?.fid, panStream?.proxyDirectUrl, currentIndex]);
+
+  const hasPanHlsProxy = Boolean(activePanVariant?.proxyUrl || panStream?.proxyHlsUrl);
+  const isPlayingPanDirectFallback = Boolean(
+    isPanMode &&
+      panAccount?.webProxyEnabled !== false &&
+      !hasPanHlsProxy &&
+      panStream?.proxyDirectUrl &&
+      !directFallbackFailed
+  );
+
+  // 当前播放地址：网盘模式在开启 Web 代理时优先走 HLS；无 HLS 时对浏览器原生可播容器（mp4/mov/webm）
+  // 走 Range 代理直链兜底；关闭代理或解码失败时仅展示外部播放器（0 云流量）
   const currentUrl = useMemo(() => {
     if (isPanMode) {
-      return panAccount?.webProxyEnabled !== false
-        ? activePanVariant?.proxyUrl || panStream?.proxyHlsUrl || ''
-        : '';
+      if (panAccount?.webProxyEnabled === false) return '';
+      return (
+        activePanVariant?.proxyUrl ||
+        panStream?.proxyHlsUrl ||
+        (!directFallbackFailed ? panStream?.proxyDirectUrl || '' : '')
+      );
     }
     if (episodes.length > 0) {
       const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
       return episodes[idx] || directUrl;
     }
     return directUrl;
-  }, [isPanMode, panAccount?.webProxyEnabled, activePanVariant, panStream, episodes, indexParam, directUrl]);
+  }, [
+    isPanMode,
+    panAccount?.webProxyEnabled,
+    activePanVariant,
+    panStream,
+    directFallbackFailed,
+    episodes,
+    indexParam,
+    directUrl,
+  ]);
 
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
@@ -574,38 +603,72 @@ function WatchContent() {
                     });
                   }}
                   onRequestSwitchSource={() => setSwitchOpen(true)}
+                  onNativeMediaError={
+                    isPlayingPanDirectFallback ? () => setDirectFallbackFailed(true) : undefined
+                  }
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center p-4 text-center">
                   {detailQuery.isLoading || panPlayQuery.isLoading ? (
                     <div className="flex flex-col items-center gap-2">
                       <Spinner size="lg" />
-                      {isPanMode && <p className="text-xs text-faint">正在转存并换取夸克 4K 播放流…</p>}
+                      {isPanMode && <p className="text-xs text-white/75">正在转存并换取夸克 4K 播放流…</p>}
                     </div>
                   ) : isPanMode && !hasPanAuth ? (
-                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」登录自己的夸克网盘账号</p>
+                    <p className="text-white/80 text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」登录自己的夸克网盘账号</p>
                   ) : isPanMode && panStream ? (
                     <div className="space-y-3 max-w-md">
-                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链</p>
-                      <p className="text-xs text-faint">请使用本地播放器直接打开原画：</p>
+                      <p className="text-sm text-white font-medium">
+                        {panAccount?.webProxyEnabled === false
+                          ? '已获取夸克 4K 原画直链'
+                          : directFallbackFailed
+                            ? '当前浏览器暂不支持解码该原画格式'
+                            : '夸克暂未提供该文件的网页转码流'}
+                      </p>
+                      <p className="text-xs text-white/70">
+                        {panStream.filename ? `${panStream.filename} · ` : ''}
+                        {panAccount?.webProxyEnabled === false
+                          ? '已关闭「网页内直接播放」，请使用本地播放器打开原画：'
+                          : '请使用本地播放器直接打开原画：'}
+                      </p>
                       <div className="flex flex-wrap justify-center gap-2">
                         <a href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-primary btn-sm">
                           IINA 打开
                         </a>
-                        <a href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-ghost btn-sm">
+                        <a
+                          href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`}
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
+                        >
                           Infuse 打开
                         </a>
-                        <a href={`potplayer://${panStream.directUrl}`} className="btn-ghost btn-sm">
+                        <a
+                          href={`potplayer://${panStream.directUrl}`}
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
+                        >
                           PotPlayer
                         </a>
-                        <button type="button" className="btn-ghost btn-sm" onClick={downloadPanM3u}>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
+                          onClick={downloadPanM3u}
+                        >
                           下载 .m3u
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
+                          onClick={async () => {
+                            const ok = await copyToClipboard(panStream.directUrl);
+                            toast(ok ? '原画直链已复制' : '复制失败', ok ? 'success' : 'error');
+                          }}
+                        >
+                          复制原画直链
                         </button>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-3 max-w-md">
-                      <p className="text-faint text-sm">
+                      <p className="text-white/80 text-sm">
                         {panPlayQuery.error instanceof Error
                           ? panPlayQuery.error.message
                           : detailQuery.isError
@@ -615,7 +678,7 @@ function WatchContent() {
                       <div className="flex flex-wrap justify-center gap-2">
                         <button
                           type="button"
-                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
                           onClick={() => void detailQuery.refetch()}
                         >
                           重试
@@ -634,12 +697,12 @@ function WatchContent() {
               )}
             </div>
 
-            {isPanMode && panStream && (
+            {isPanMode && panStream && currentUrl && (
               <div className="mt-3 rounded-lg border border-line bg-surface-raised px-3 py-2.5 flex flex-col gap-2.5 text-xs overflow-hidden">
                 <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span className="shrink-0 whitespace-nowrap rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                      夸克 {activePanVariant?.label || '4K'}
+                      夸克 {activePanVariant?.label || (isPlayingPanDirectFallback ? '原画' : '4K')}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-muted" title={panStream.filename}>
                       {panStream.filename}

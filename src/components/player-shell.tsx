@@ -123,6 +123,8 @@ interface PlayerShellProps {
   hasNextEpisode?: boolean;
   /** 隔空播放（AirPlay）可用性与无线连接状态变化回调 */
   onAirPlayChange?: (state: AirPlayState) => void;
+  /** 原生直链播放失败（如浏览器无法解码该原画容器/编码）时回调，便于父级平滑降级到外部播放器 */
+  onNativeMediaError?: () => void;
 }
 
 export function PlayerShell({
@@ -152,6 +154,7 @@ export function PlayerShell({
   hasPrevEpisode,
   hasNextEpisode,
   onAirPlayChange,
+  onNativeMediaError,
 }: PlayerShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -170,14 +173,14 @@ export function PlayerShell({
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange, onNativeMediaError,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
-    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange,
+    onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode, onAirPlayChange, onNativeMediaError,
   };
 
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
@@ -379,9 +382,23 @@ export function PlayerShell({
     propsRef.current.onEnded?.();
   };
 
-  /** mp4/webm 等直链交给原生 video，不经过 hls.js（直播播放器已有同样分支） */
-  const isNativeMediaUrl = (url: string): boolean =>
-    /\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(url.split(/[?#]/, 1)[0]);
+  /** mp4/webm/mov 等直链（含 /api/pan/stream?...&native=1 代理直链）交给原生 video，不经过 hls.js */
+  const isNativeMediaUrl = (url: string): boolean => {
+    if (/\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(url.split(/[?#]/, 1)[0])) {
+      return true;
+    }
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.searchParams.get('native') === '1') return true;
+      const inner = parsed.searchParams.get('u');
+      if (inner && /\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(inner.split(/[?#]/, 1)[0])) {
+        return true;
+      }
+    } catch {
+      /* 忽略非法 URL */
+    }
+    return false;
+  };
 
   /** 进度恢复监听：HLS 与原生直链共用，重建链路时只挂一份 */
   const attachRestoreListeners = (video: HTMLVideoElement, mediaUrl: string): (() => void) => {
@@ -495,7 +512,7 @@ export function PlayerShell({
 
     if (nativeMedia || useNativeHls) {
       usingNativeHlsRef.current = true;
-      const canFallback = allowProxyFallback && !mediaUrl.startsWith('/api/proxy');
+      const canFallback = allowProxyFallback && !mediaUrl.startsWith('/api/');
       nativeProxyFallbackRef.current = canFallback;
       // 原生 HLS / 直链不设 crossorigin：大量第三方 m3u8 CDN 未返回 ACAO 头，
       // 带 crossOrigin="anonymous" 会被 Safari 直接拦截导致黑屏。
@@ -850,12 +867,21 @@ export function PlayerShell({
       if (usingNativeHlsRef.current && nativeProxyFallbackRef.current && !playbackStartedRef.current) {
         return;
       }
+      // 浏览器明确报不支持该格式/编码（MEDIA_ERR_SRC_NOT_SUPPORTED=4）：无需无意义重试，直接交给父级降级
+      if (usingNativeHlsRef.current && art.video?.error?.code === 4 && propsRef.current.onNativeMediaError) {
+        propsRef.current.onNativeMediaError();
+        return;
+      }
       // 起播阶段的 video 元素级错误（MSE/解码偶发失败）：重建一次播放链路自愈，
       // 而不是直接钉死错误遮罩——重建后视频轨重新 append，黑屏有声即可解除
       if (!playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
         videoErrorRetryUsedRef.current = true;
         showHint('播放异常，正在重试...');
         setupHls(art.video, currentMediaUrlRef.current, true);
+        return;
+      }
+      if (usingNativeHlsRef.current && propsRef.current.onNativeMediaError) {
+        propsRef.current.onNativeMediaError();
         return;
       }
       setError('视频播放失败，请尝试其他视频源');

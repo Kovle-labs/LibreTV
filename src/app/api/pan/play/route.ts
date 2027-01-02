@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { extractPanCookie, getPanDriver } from '@/lib/pan';
+import { getBrowserPlayableDirectExt } from '@/lib/pan/driver';
 import { createPanStreamSession } from '@/lib/pan/stream-session';
 import type { PanEpisodeFile } from '@/lib/types';
 
@@ -73,6 +74,10 @@ export async function POST(req: Request) {
         }
         if (stream.hlsUrl) {
           stream.proxyHlsUrl = `/api/pan/stream?t=${encodeURIComponent(token)}&u=${encodeURIComponent(stream.hlsUrl)}`;
+        }
+        const directExt = getBrowserPlayableDirectExt(stream.filename);
+        if (stream.directUrl && directExt) {
+          stream.proxyDirectUrl = `/api/pan/stream?t=${encodeURIComponent(token)}&u=${encodeURIComponent(stream.directUrl)}&native=1&ext=${directExt}`;
         }
       }
     }

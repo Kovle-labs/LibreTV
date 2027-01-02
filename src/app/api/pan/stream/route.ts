@@ -12,6 +12,27 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const DIRECT_VIDEO_MIME: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+};
+
+function inferDirectVideoContentType(extParam: string | null, urlHint: string): string | null {
+  const normalizedExt = (extParam || '').trim().toLowerCase();
+  if (normalizedExt && DIRECT_VIDEO_MIME[normalizedExt]) {
+    return DIRECT_VIDEO_MIME[normalizedExt];
+  }
+  const pathPart = urlHint.split(/[?#]/, 1)[0];
+  const match = pathPart.match(/\.([a-z0-9]+)$/i);
+  if (match) {
+    const mime = DIRECT_VIDEO_MIME[match[1].toLowerCase()];
+    if (mime) return mime;
+  }
+  return null;
+}
+
 /**
  * 网盘 Web 播放代理（仅在用户开启「浏览器内直接播放」时使用）：
  * - 通过内存短时 token 附加网盘所需的 Cookie / User-Agent / Referer，解决夸克 CDN 的 412 与 CORS 限制；
@@ -58,11 +79,13 @@ export async function GET(req: Request) {
       );
     }
 
+    const isNativeDirect = reqUrl.searchParams.get('native') === '1';
     const contentType = upstream.headers.get('content-type') || '';
     const isM3u8 =
-      /mpegurl|m3u8/i.test(contentType) ||
-      finalUrl.toLowerCase().includes('.m3u8') ||
-      target.toLowerCase().includes('.m3u8');
+      !isNativeDirect &&
+      (/mpegurl|m3u8/i.test(contentType) ||
+        finalUrl.toLowerCase().includes('.m3u8') ||
+        target.toLowerCase().includes('.m3u8'));
 
     if (isM3u8) {
       const text = await upstream.text();
@@ -85,6 +108,14 @@ export async function GET(req: Request) {
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag']) {
       const val = upstream.headers.get(h);
       if (val) outHeaders.set(h, val);
+    }
+    const existingType = (outHeaders.get('content-type') || '').toLowerCase();
+    if (!existingType || existingType.startsWith('application/octet-stream')) {
+      const inferred = inferDirectVideoContentType(reqUrl.searchParams.get('ext'), finalUrl || target);
+      if (inferred) outHeaders.set('content-type', inferred);
+    }
+    if (upstream.status === 206 && !outHeaders.has('accept-ranges')) {
+      outHeaders.set('accept-ranges', 'bytes');
     }
     outHeaders.set('Cache-Control', 'no-store');
 

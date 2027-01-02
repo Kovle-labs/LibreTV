@@ -324,6 +324,8 @@ export interface PanStreamResult {
   hlsVariants?: PanHlsVariant[];
   /** 带短时会话 token 的站内代理 HLS 地址（解决夸克 CDN 412 / CORS，仅 Web 代理开启时使用） */
   proxyHlsUrl?: string;
+  /** 无 HLS 转码流时，针对浏览器原生可播容器（mp4/m4v/mov/webm）的站内 Range 代理直链兜底 */
+  proxyDirectUrl?: string;
   /** 短时网盘流会话 token（仅用于服务端受控代理/投屏，绝不含 Cookie 原文） */
   castSessionToken?: string;
   /** 原画直链必需的请求头 */
