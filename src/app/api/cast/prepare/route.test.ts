@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 import { verifyCastToken } from '@/lib/cast-token';
+import { createPanStreamSession } from '@/lib/pan/stream-session';
 
 beforeAll(() => {
   process.env.PASSWORD = 'cast-test-password';
@@ -170,5 +171,42 @@ describe('POST /api/cast/prepare', () => {
       if (prev === undefined) delete process.env.LIVE_ALLOW_PRIVATE;
       else process.env.LIVE_ALLOW_PRIVATE = prev;
     }
+  });
+
+  it('网盘 panSession 仅允许签发当前会话精确白名单内的 URL', async () => {
+    const ps = createPanStreamSession(
+      { Cookie: '__pus=secret', Referer: 'https://pan.quark.cn/' },
+      ['https://cdn.quark.cn/hls/4k.m3u8']
+    );
+    const forbidden = await POST(
+      makeRequest(
+        { url: 'https://drive-pc.quark.cn/1/clouddrive/file/sort', panSession: ps },
+        true,
+        { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+      )
+    );
+    expect(forbidden.status).toBe(403);
+
+    const expired = await POST(
+      makeRequest(
+        { url: 'https://cdn.quark.cn/hls/4k.m3u8', panSession: 'non-existent-session' },
+        true,
+        { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+      )
+    );
+    expect(expired.status).toBe(401);
+
+    const ok = await POST(
+      makeRequest(
+        { url: 'https://cdn.quark.cn/hls/4k.m3u8', panSession: ps },
+        true,
+        { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+      )
+    );
+    expect(ok.status).toBe(200);
+    const data = (await ok.json()) as { castUrl: string };
+    const payload = verifyCastToken(tokenOf(data.castUrl));
+    expect(payload?.u).toBe('https://cdn.quark.cn/hls/4k.m3u8');
+    expect(payload?.ps).toBe(ps);
   });
 });

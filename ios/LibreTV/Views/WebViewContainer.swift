@@ -204,6 +204,7 @@ struct WebViewContainer: UIViewRepresentable {
                         }
                         return host.hasSuffix(".quark.cn")
                             || host.hasSuffix(".uc.cn")
+                            || host.hasSuffix(".ucweb.com")
                             || host.hasSuffix(".115.com")
                             || host.hasSuffix(".115cdn.net")
                             || host.hasSuffix(".115cdn.com")

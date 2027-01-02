@@ -22,6 +22,8 @@ export interface CastTokenPayload {
   f: CastFormat;
   /** 直播流标记（仅直播模式写入 1）：不限速转封装，且在 LIVE_ALLOW_PRIVATE=1 时放行内网源 */
   l?: 1;
+  /** 网盘短时流会话 token（仅网盘受控投屏写入，供服务端附加 Cookie/UA/Referer 与精确白名单校验） */
+  ps?: string;
 }
 
 const FORMATS: ReadonlySet<string> = new Set(['ts', 'mp4', 'proxy']);
@@ -36,9 +38,9 @@ function signBody(body: string): string {
 
 /** 签发投屏 token：`base64url(payload).base64url(hmac)` */
 export function signCastToken(payload: CastTokenPayload): string {
-  const data: CastTokenPayload = payload.l === 1
-    ? { u: payload.u, e: payload.e, f: payload.f, l: 1 }
-    : { u: payload.u, e: payload.e, f: payload.f };
+  const data: CastTokenPayload = { u: payload.u, e: payload.e, f: payload.f };
+  if (payload.l === 1) data.l = 1;
+  if (typeof payload.ps === 'string' && payload.ps.length > 0) data.ps = payload.ps;
   const body = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
   return `${body}.${signBody(body)}`;
 }
@@ -67,7 +69,9 @@ export function verifyCastToken(token: string, now = Date.now()): CastTokenPaylo
   if (typeof p.e !== 'number' || !Number.isFinite(p.e) || p.e <= now) return null;
   if (typeof p.f !== 'string' || !FORMATS.has(p.f)) return null;
   if (p.l !== undefined && p.l !== 1) return null;
+  if (p.ps !== undefined && (typeof p.ps !== 'string' || p.ps.length === 0)) return null;
   const result: CastTokenPayload = { u: p.u, e: p.e, f: p.f as CastFormat };
   if (p.l === 1) result.l = 1;
+  if (typeof p.ps === 'string') result.ps = p.ps;
   return result;
 }

@@ -4,6 +4,7 @@ import { allowLivePrivate, isValidProxyUrl } from '@/lib/ssrf';
 import { signCastToken } from '@/lib/cast-token';
 import { buildCastStreamUrl, publicCastOrigin } from '@/lib/cast-stream';
 import { parseProxyEnvInt } from '@/lib/proxy-handlers';
+import { getPanStreamSession, isAllowedPanStreamUrl } from '@/lib/pan/stream-session';
 
 export const runtime = 'nodejs';
 
@@ -67,13 +68,26 @@ export async function POST(req: Request) {
   }
   const bodyRecord =
     body && typeof body === 'object'
-      ? (body as { url?: unknown; origin?: unknown; live?: unknown })
+      ? (body as { url?: unknown; origin?: unknown; live?: unknown; panSession?: unknown })
       : null;
   const url = bodyRecord && typeof bodyRecord.url === 'string' ? bodyRecord.url.trim() : '';
   const live = bodyRecord?.live === true;
+  const panSession =
+    bodyRecord && typeof bodyRecord.panSession === 'string' ? bodyRecord.panSession.trim() : '';
   const urlAllowed = live && allowLivePrivate() ? isValidHttpUrl(url) : isValidProxyUrl(url);
   if (!url || !urlAllowed) {
     return jsonError('无效的 URL', 400);
+  }
+
+  // 网盘投屏会话校验：仅允许投送当前会话精确白名单内的直链或 HLS 清单，杜绝借共享 Cookie 越权
+  if (panSession) {
+    const session = getPanStreamSession(panSession);
+    if (!session) {
+      return jsonError('网盘播放会话已过期，请刷新页面重试', 401);
+    }
+    if (!isAllowedPanStreamUrl(session, url)) {
+      return jsonError('不允许的网盘投屏地址', 403);
+    }
   }
 
   const origin = publicCastOrigin(req, bodyRecord?.origin);
@@ -94,6 +108,7 @@ export async function POST(req: Request) {
     e: expiresAt,
     f: info.format,
     ...(live ? { l: 1 as const } : {}),
+    ...(panSession ? { ps: panSession } : {}),
   });
 
   return NextResponse.json({

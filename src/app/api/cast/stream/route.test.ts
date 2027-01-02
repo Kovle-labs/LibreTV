@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET, HEAD } from './route';
 import { signCastToken, verifyCastToken } from '@/lib/cast-token';
+import { createPanStreamSession, getPanStreamSession, isAllowedPanStreamUrl } from '@/lib/pan/stream-session';
 
 const state = vi.hoisted(() => ({
   upstream: null as null | (() => Promise<{ res: Response; finalUrl: string }>),
@@ -306,5 +307,55 @@ describe('GET /api/cast/stream', () => {
     expect(res.status).toBe(503);
     const data = (await res.json()) as { error: string };
     expect(data.error).toContain('ffmpeg');
+  });
+
+  it('带 panSession（ps）的 token 附加服务端网盘 Cookie 且仅放行白名单，m3u8 子分片自动登记', async () => {
+    const ps = createPanStreamSession(
+      { Cookie: '__pus=shared-secret', Referer: 'https://pan.quark.cn/' },
+      ['https://cdn.quark.cn/hls/4k.m3u8']
+    );
+    const expiresAt = Date.now() + 60_000;
+
+    // 越权地址被拒（403）
+    const evilToken = signCastToken({
+      u: 'https://drive-pc.quark.cn/1/clouddrive/member',
+      e: expiresAt,
+      f: 'proxy',
+      ps,
+    });
+    expect((await GET(makeRequest(evilToken))).status).toBe(403);
+
+    // 合法清单附带会话 Cookie，子分片写入白名单并携带 ps
+    state.upstream = async () => ({
+      res: new Response('#EXTM3U\n#EXTINF:4.0,\nseg01.ts\n', {
+        status: 200,
+        headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      }),
+      finalUrl: 'https://cdn.quark.cn/hls/4k.m3u8',
+    });
+    const okToken = signCastToken({
+      u: 'https://cdn.quark.cn/hls/4k.m3u8',
+      e: expiresAt,
+      f: 'proxy',
+      ps,
+    });
+    const res = await GET(makeRequest(okToken));
+    expect(res.status).toBe(200);
+    expect(state.upstreamCalls[0]?.init?.headers).toMatchObject({
+      Cookie: '__pus=shared-secret',
+      Referer: 'https://pan.quark.cn/',
+    });
+    const text = await res.text();
+    const segLine = text.split('\n').find((line) => line.includes('/api/cast/stream?token='));
+    expect(segLine).toBeTruthy();
+    const childPayload = verifyCastToken(new URL(segLine!).searchParams.get('token') || '');
+    expect(childPayload).toEqual({
+      u: 'https://cdn.quark.cn/hls/seg01.ts',
+      e: expiresAt,
+      f: 'proxy',
+      ps,
+    });
+    const session = getPanStreamSession(ps);
+    expect(session && isAllowedPanStreamUrl(session, 'https://cdn.quark.cn/hls/seg01.ts')).toBe(true);
   });
 });

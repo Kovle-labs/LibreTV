@@ -74,6 +74,16 @@ describe('cast token', () => {
     expect('l' in (decoded as object)).toBe(false);
   });
 
+  it('网盘会话标记 ps 能正确签发与还原', () => {
+    const panPayload = {
+      u: 'https://cdn.quark.cn/hls/4k.m3u8',
+      e: Date.now() + 60_000,
+      f: 'ts' as const,
+      ps: 'pan-session-token-123',
+    };
+    expect(verifyCastToken(signCastToken(panPayload))).toEqual(panPayload);
+  });
+
   it('非法格式或畸形 token 校验失败', () => {
     expect(verifyCastToken('')).toBeNull();
     expect(verifyCastToken('not-a-token')).toBeNull();

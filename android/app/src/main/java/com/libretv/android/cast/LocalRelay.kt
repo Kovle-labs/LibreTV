@@ -20,14 +20,21 @@ class LocalRelay {
     @Volatile private var relayPath: String = ""
     @Volatile private var targetUrl: String = ""
     @Volatile private var contentType: String = "video/mpeg"
+    @Volatile private var customHeaders: Map<String, String> = emptyMap()
     private var executor = Executors.newCachedThreadPool()
 
-    fun start(url: String, contentType: String): String {
+    fun start(url: String, contentType: String, headers: Map<String, String> = emptyMap()): String {
         stop()
         val ip = getLocalWifiIpv4() ?: throw IllegalStateException("未获取到手机局域网 IP，请确认已连接 Wi-Fi")
         this.targetUrl = url
         this.contentType = contentType
-        val ext = if (contentType.contains("mp4", ignoreCase = true)) ".mp4" else ".ts"
+        this.customHeaders = headers.toMap()
+        val ext = when {
+            contentType.contains("matroska", ignoreCase = true) -> ".mkv"
+            contentType.contains("mp4", ignoreCase = true) -> ".mp4"
+            contentType.contains("mpegurl", ignoreCase = true) -> ".m3u8"
+            else -> ".ts"
+        }
         this.relayPath = "/r/${UUID.randomUUID().toString().replace("-", "").take(12)}$ext"
 
         val ss = ServerSocket(0)
@@ -96,6 +103,9 @@ class LocalRelay {
                     connectTimeout = 10_000
                     readTimeout = 0
                     useCaches = false
+                    for ((k, v) in customHeaders) {
+                        setRequestProperty(k, v)
+                    }
                     if (range.isNotEmpty()) setRequestProperty("Range", range)
                 }
                 val code = upstream.responseCode

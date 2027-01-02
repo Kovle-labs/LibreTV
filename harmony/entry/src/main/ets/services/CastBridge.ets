@@ -58,6 +58,7 @@ function isAllowedPanCastUrl(rawUrl: string): boolean {
     const host = parsed.hostname.toLowerCase();
     return host.endsWith('.quark.cn') ||
       host.endsWith('.uc.cn') ||
+      host.endsWith('.ucweb.com') ||
       host.endsWith('.115.com') ||
       host.endsWith('.115cdn.net') ||
       host.endsWith('.115cdn.com');

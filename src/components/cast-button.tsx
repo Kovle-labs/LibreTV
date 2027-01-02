@@ -79,6 +79,8 @@ export function CastButton({
   disableRelay = false,
   directHeaders,
   directFilename,
+  fallbackCastUrl,
+  panSessionToken,
   getCurrentTime,
   getDuration,
   onPrevChannel,
@@ -94,12 +96,16 @@ export function CastButton({
   isLive?: boolean;
   /** toolbar：带文字标签的顶栏按钮（点播页）；icon：纯图标紧凑按钮（直播信息条） */
   variant?: 'toolbar' | 'icon';
-  /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），改走手机局域网中继或直连 */
+  /** 网盘 4K 个人直连模式：优先由手机局域网 LocalRelay 补 Header 直投（0 云流量） */
   disableRelay?: boolean;
   /** 网盘原画直链所需请求头（存在时由手机端 LocalRelay 局域网中继给电视，0 云流量） */
   directHeaders?: Record<string, string>;
   /** 网盘文件名（用于推断 MKV/MP4 MIME 与 DLNA protocolInfo） */
   directFilename?: string;
+  /** 当手机端原生白名单拒绝网盘 CDN 直链时，自动回退经服务端 panSession 代理的上游地址 */
+  fallbackCastUrl?: string;
+  /** 短时网盘流会话 token（用于服务端受控代理投屏，绝不含 Cookie） */
+  panSessionToken?: string;
   /** 获取本机播放器当前秒数：起投时从该位置开始 */
   getCurrentTime?: () => number;
   /** 获取本机播放器总时长：TS 转封装流无总时长时兜底展示与拖动上限 */
@@ -202,7 +208,10 @@ export function CastButton({
         };
       }
       try {
-        return await prepareCast(targetUrl, targetTitle, signal, { live: isLive });
+        return await prepareCast(targetUrl, targetTitle, signal, {
+          live: isLive,
+          panSession: panSessionToken,
+        });
       } catch (err) {
         // 公网服务器未开 LIVE_ALLOW_PRIVATE 时会拒绝局域网 IPTV 地址（400/403），
         // 此时手机与电视处于同一局域网，自动回退为直投原始局域网地址
@@ -217,7 +226,76 @@ export function CastButton({
         throw err;
       }
     },
-    [disableRelay, directFilename, isLive]
+    [disableRelay, directFilename, isLive, panSessionToken]
+  );
+
+  /**
+   * 执行投屏播放；若网盘直链被客户端原生白名单拦截（如旧版 Android App 或新 CDN 域名），
+   * 自动回退为经服务端 panSession 签名签发的 /api/cast/stream?token=... 地址，保证无缝投屏。
+   */
+  const playWithPanFallback = useCallback(
+    async (params: {
+      deviceId: string;
+      prepared: CastPrepareResult;
+      targetTitle: string;
+      mode: CastPlayMode;
+      headers?: Record<string, string>;
+      startSec: number;
+      signal: AbortSignal;
+    }): Promise<{
+      prepared: CastPrepareResult;
+      result: { mode: 'relay' | 'direct' };
+      startOffset: number;
+      usedFallback: boolean;
+    }> => {
+      const startOffset =
+        !isLive && !disableRelay && params.prepared.format === 'ts' && params.startSec >= 5
+          ? params.startSec
+          : 0;
+      const playUrl =
+        startOffset > 0
+          ? withCastStartOffset(params.prepared.castUrl, startOffset)
+          : params.prepared.castUrl;
+      try {
+        const result = await playCast({
+          deviceId: params.deviceId,
+          url: playUrl,
+          title: params.targetTitle,
+          contentType: params.prepared.contentType,
+          protocolInfo: params.prepared.protocolInfo,
+          mode: params.mode,
+          headers: params.headers,
+        });
+        return { prepared: params.prepared, result, startOffset, usedFallback: false };
+      } catch (err) {
+        const rejectedByBridge =
+          err instanceof Error && /无效的投屏地址/.test(err.message);
+        const fallbackUrl = fallbackCastUrl || url;
+        if (!rejectedByBridge || !disableRelay || !panSessionToken || !fallbackUrl) {
+          throw err;
+        }
+        const cloudPrepared = await prepareCast(fallbackUrl, params.targetTitle, params.signal, {
+          live: isLive,
+          panSession: panSessionToken,
+        });
+        const fallbackStart =
+          !isLive && cloudPrepared.format === 'ts' && params.startSec >= 5 ? params.startSec : 0;
+        const fallbackPlayUrl =
+          fallbackStart > 0
+            ? withCastStartOffset(cloudPrepared.castUrl, fallbackStart)
+            : cloudPrepared.castUrl;
+        const result = await playCast({
+          deviceId: params.deviceId,
+          url: fallbackPlayUrl,
+          title: params.targetTitle,
+          contentType: cloudPrepared.contentType,
+          protocolInfo: cloudPrepared.protocolInfo,
+          mode: preferredMode,
+        });
+        return { prepared: cloudPrepared, result, startOffset: fallbackStart, usedFallback: true };
+      }
+    },
+    [disableRelay, fallbackCastUrl, isLive, panSessionToken, preferredMode, url]
   );
 
   // 换集 / 换台 / 换源：若正在投屏，自动把新一集/新频道无缝续投到同一台电视（无需用户重新搜设备）
@@ -266,14 +344,14 @@ export function CastButton({
         if (seq !== playSeqRef.current) return;
         const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
         const nextMode: CastPlayMode = hasPanHeaders ? 'relay' : currentActive.mode;
-        const result = await playCast({
+        const played = await playWithPanFallback({
           deviceId: currentActive.deviceId,
-          url: prepared.castUrl,
-          title,
-          contentType: prepared.contentType,
-          protocolInfo: prepared.protocolInfo,
+          prepared,
+          targetTitle: title,
           mode: nextMode,
           headers: hasPanHeaders ? directHeaders : undefined,
+          startSec: 0,
+          signal: abort.signal,
         });
         if (seq !== playSeqRef.current) {
           void stopCast().catch(() => {});
@@ -282,11 +360,11 @@ export function CastButton({
         setActiveCast({
           ...currentActive,
           title,
-          mode: result.mode,
-          format: prepared.format,
-          baseCastUrl: prepared.castUrl,
-          contentType: prepared.contentType,
-          protocolInfo: prepared.protocolInfo,
+          mode: played.result.mode,
+          format: played.prepared.format,
+          baseCastUrl: played.prepared.castUrl,
+          contentType: played.prepared.contentType,
+          protocolInfo: played.prepared.protocolInfo,
           startOffset: 0,
         });
         setTvPaused(false);
@@ -301,7 +379,7 @@ export function CastButton({
         if (prepareAbortRef.current === abort) prepareAbortRef.current = null;
       }
     })();
-  }, [url, title, isLive, directHeaders, resolveCastTarget, toast]);
+  }, [url, title, isLive, directHeaders, resolveCastTarget, playWithPanFallback, toast]);
 
   // 投屏期间每 2.5 秒轮询电视状态（点播同时把进度同步回手机观看记录）
   useEffect(() => {
@@ -440,19 +518,14 @@ export function CastButton({
         const prepared = await resolveCastTarget(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
 
-        // 点播 TS 转封装流：直接带 start=<秒> 让云端 ffmpeg 从当前播放进度起流
-        const startOffset = !isLive && !disableRelay && prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
-        const playUrl =
-          startOffset > 0 ? withCastStartOffset(prepared.castUrl, startOffset) : prepared.castUrl;
-
-        const result = await playCast({
+        const played = await playWithPanFallback({
           deviceId: device.id,
-          url: playUrl,
-          title,
-          contentType: prepared.contentType,
-          protocolInfo: prepared.protocolInfo,
+          prepared,
+          targetTitle: title,
           mode: effectiveMode,
           headers: hasPanHeaders ? directHeaders : undefined,
+          startSec: currentSec,
+          signal: abort.signal,
         });
         // playCast 期间用户已换集/换台/卸载/取消：原生可能已开始投屏，主动补发一次 stop
         if (seq !== playSeqRef.current) {
@@ -460,7 +533,7 @@ export function CastButton({
           return;
         }
         // 点播 MP4 直链：起播后尝试用 DLNA Seek 跳到手机当前进度
-        if (!isLive && prepared.format === 'mp4' && currentSec >= 5) {
+        if (!isLive && played.prepared.format === 'mp4' && currentSec >= 5) {
           void seekCast(currentSec).catch(() => {});
         }
         const initialPos = !isLive && currentSec >= 5 ? currentSec : 0;
@@ -474,12 +547,12 @@ export function CastButton({
           deviceName: device.name,
           supportsVolume: device.supportsVolume !== false,
           title,
-          mode: result.mode,
-          format: prepared.format,
-          baseCastUrl: prepared.castUrl,
-          contentType: prepared.contentType,
-          protocolInfo: prepared.protocolInfo,
-          startOffset,
+          mode: played.result.mode,
+          format: played.prepared.format,
+          baseCastUrl: played.prepared.castUrl,
+          contentType: played.prepared.contentType,
+          protocolInfo: played.prepared.protocolInfo,
+          startOffset: played.startOffset,
         });
         setPhase('idle');
         setDevices([]);
@@ -498,7 +571,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, isLive, preferredMode, disableRelay, directHeaders, resolveCastTarget, toast]
+    [url, title, isLive, preferredMode, disableRelay, directHeaders, resolveCastTarget, playWithPanFallback, toast]
   );
 
   const handleTogglePause = useCallback(async () => {

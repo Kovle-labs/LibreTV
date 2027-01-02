@@ -4,6 +4,12 @@ import { isPasswordConfigured } from '@/lib/auth';
 import { allowLivePrivate, isValidProxyUrl } from '@/lib/ssrf';
 import { signCastToken, verifyCastToken, type CastTokenPayload } from '@/lib/cast-token';
 import {
+  getPanStreamSession,
+  isAllowedPanStreamUrl,
+  registerPanStreamUrl,
+  type PanStreamSession,
+} from '@/lib/pan/stream-session';
+import {
   buildCastM3u8Response,
   buildCastPassThroughHeaders,
   buildCastPassThroughResponse,
@@ -43,23 +49,37 @@ function isValidHttpUrl(url: string): boolean {
   }
 }
 
-function authorize(req: Request): { payload: CastTokenPayload | null; error: NextResponse | null } {
+function authorize(req: Request): {
+  payload: CastTokenPayload | null;
+  panSession: PanStreamSession | null;
+  error: NextResponse | null;
+} {
   if (!isPasswordConfigured()) {
-    return { payload: null, error: jsonError('服务器未设置 PASSWORD 环境变量', 503) };
+    return { payload: null, panSession: null, error: jsonError('服务器未设置 PASSWORD 环境变量', 503) };
   }
   const token = new URL(req.url).searchParams.get('token') || '';
   const payload = verifyCastToken(token);
   if (!payload) {
-    return { payload: null, error: jsonError('投屏链接无效或已过期', 401) };
+    return { payload: null, panSession: null, error: jsonError('投屏链接无效或已过期', 401) };
   }
   const urlAllowed =
     payload.l === 1 && allowLivePrivate()
       ? isValidHttpUrl(payload.u)
       : isValidProxyUrl(payload.u);
   if (!urlAllowed) {
-    return { payload: null, error: jsonError('无效的 URL', 400) };
+    return { payload: null, panSession: null, error: jsonError('无效的 URL', 400) };
   }
-  return { payload, error: null };
+  if (payload.ps) {
+    const session = getPanStreamSession(payload.ps);
+    if (!session) {
+      return { payload: null, panSession: null, error: jsonError('网盘投屏会话已过期，请重新发起投屏', 401) };
+    }
+    if (!isAllowedPanStreamUrl(session, payload.u)) {
+      return { payload: null, panSession: null, error: jsonError('不允许的网盘投屏地址', 403) };
+    }
+    return { payload, panSession: session, error: null };
+  }
+  return { payload, panSession: null, error: null };
 }
 
 /**
@@ -77,7 +97,7 @@ export async function GET(req: Request) {
     return auth.error ?? jsonError('未授权', 401);
   }
   if (auth.payload.f === 'ts') return handleRemux(req, auth.payload);
-  return handleProxy(req, auth.payload);
+  return handleProxy(req, auth.payload, auth.panSession);
 }
 
 /**
@@ -98,6 +118,7 @@ export async function HEAD(req: Request) {
     const { res } = await fetchCastUpstream(auth.payload.u, req, {
       method: 'HEAD',
       allowPrivate: auth.payload.l === 1,
+      extraHeaders: auth.panSession?.headers,
     });
     return new NextResponse(null, {
       status: res.status,
@@ -108,11 +129,18 @@ export async function HEAD(req: Request) {
   }
 }
 
-async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Response> {
+async function handleProxy(
+  req: Request,
+  payload: CastTokenPayload,
+  panSession: PanStreamSession | null
+): Promise<Response> {
   const isLive = payload.l === 1;
   let result: Awaited<ReturnType<typeof fetchCastUpstream>>;
   try {
-    result = await fetchCastUpstream(payload.u, req, { allowPrivate: isLive });
+    result = await fetchCastUpstream(payload.u, req, {
+      allowPrivate: isLive,
+      extraHeaders: panSession?.headers,
+    });
   } catch (err) {
     return upstreamErrorResponse(err);
   }
@@ -124,6 +152,13 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
   const contentType = res.headers.get('content-type') || '';
   // 使用请求自身的 origin：外部电视请求时是公网地址，ffmpeg 内部回环请求时是 127.0.0.1
   const origin = originFromRequest(req);
+  const rewriteOpts = {
+    live: isLive,
+    panSession: payload.ps,
+    onRegisterUrl: panSession
+      ? (absUrl: string) => registerPanStreamUrl(panSession, absUrl)
+      : undefined,
+  };
 
   if (isM3u8Response(finalUrl, contentType)) {
     let text: string;
@@ -135,7 +170,7 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
         502
       );
     }
-    return buildCastM3u8Response(rewriteCastM3u8(text, finalUrl, origin, payload.e, { live: isLive }));
+    return buildCastM3u8Response(rewriteCastM3u8(text, finalUrl, origin, payload.e, rewriteOpts));
   }
 
   // 嗅探 #EXTM3U：覆盖无 .m3u8 后缀、Content-Type 为 text/plain/octet-stream 的 HLS 源，
@@ -151,7 +186,7 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
   }
   if (sniffed.m3u8 !== null) {
     return buildCastM3u8Response(
-      rewriteCastM3u8(sniffed.m3u8, finalUrl, origin, payload.e, { live: isLive })
+      rewriteCastM3u8(sniffed.m3u8, finalUrl, origin, payload.e, rewriteOpts)
     );
   }
   return buildCastPassThroughResponse(sniffed.response ?? res);
@@ -172,6 +207,7 @@ async function handleRemux(req: Request, payload: CastTokenPayload): Promise<Res
     e: payload.e,
     f: 'proxy',
     ...(isLive ? { l: 1 as const } : {}),
+    ...(payload.ps ? { ps: payload.ps } : {}),
   });
   const inputUrl = buildCastStreamUrl(castInternalOrigin(), proxyToken);
   const opened = await openFfmpegRemux(inputUrl, {

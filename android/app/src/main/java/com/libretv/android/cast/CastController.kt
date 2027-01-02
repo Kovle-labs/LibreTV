@@ -25,6 +25,7 @@ class CastController(private val context: Context) {
         contentType: String,
         protocolInfo: String,
         mode: String,
+        headers: Map<String, String>? = null,
     ): String {
         val device = devices[deviceId] ?: throw IllegalStateException("电视不在设备列表中，请重新搜索")
         val prev = activeDevice
@@ -36,10 +37,11 @@ class CastController(private val context: Context) {
             }
         }
 
+        val customHeaders = headers.orEmpty()
         var tvUrl = url
         var usedRelay = false
-        if (mode == "relay") {
-            tvUrl = withContext(Dispatchers.IO) { relay.start(url, contentType) }
+        if (mode == "relay" || customHeaders.isNotEmpty()) {
+            tvUrl = withContext(Dispatchers.IO) { relay.start(url, contentType, customHeaders) }
             usedRelay = true
         }
 

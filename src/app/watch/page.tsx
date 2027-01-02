@@ -438,11 +438,23 @@ function WatchContent() {
               onTrigger={() => playerApiRef.current?.showAirPlay?.() ?? false}
             />
             <CastButton
-              url={isPanMode && panStream?.headers?.Cookie ? panStream.directUrl : currentUrl}
+              url={
+                isPanMode
+                  ? panStream?.headers?.Cookie && panStream.directUrl
+                    ? panStream.directUrl
+                    : panStream?.hlsUrl || panStream?.directUrl || ''
+                  : currentUrl
+              }
               title={videoTitle}
-              disableRelay={isPanMode}
-              directHeaders={isPanMode && panStream?.headers?.Cookie ? panStream.headers : undefined}
+              disableRelay={Boolean(isPanMode && panStream?.headers?.Cookie && panStream.directUrl)}
+              directHeaders={
+                isPanMode && panStream?.headers?.Cookie && panStream.directUrl
+                  ? panStream.headers
+                  : undefined
+              }
               directFilename={isPanMode ? panStream?.filename : undefined}
+              fallbackCastUrl={isPanMode ? panStream?.hlsUrl || panStream?.directUrl : undefined}
+              panSessionToken={isPanMode ? panStream?.castSessionToken : undefined}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}
               onCastStart={() => playerApiRef.current?.pause()}

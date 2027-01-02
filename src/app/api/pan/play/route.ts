@@ -58,10 +58,16 @@ export async function POST(req: Request) {
     const stream = await driver.resolvePlayStream(panFile, cookie, {
       maxTempFiles,
     });
-    if (body.withWebProxy !== false && stream.hlsUrl) {
-      // 会话只登记播放清单 URL，子分片由 /api/pan/stream 改写清单时按精确 URL 动态注册
-      const token = createPanStreamSession(stream.headers, [stream.hlsUrl]);
-      stream.proxyHlsUrl = `/api/pan/stream?t=${encodeURIComponent(token)}&u=${encodeURIComponent(stream.hlsUrl)}`;
+    // 登记本次播放的精确 URL（HLS 清单与原画直链），供 Web 代理与 DLNA 投屏复用短时会话
+    const sessionUrls = [stream.hlsUrl, stream.directUrl].filter(
+      (u): u is string => typeof u === 'string' && u.length > 0
+    );
+    if (sessionUrls.length > 0) {
+      const token = createPanStreamSession(stream.headers, sessionUrls);
+      stream.castSessionToken = token;
+      if (body.withWebProxy !== false && stream.hlsUrl) {
+        stream.proxyHlsUrl = `/api/pan/stream?t=${encodeURIComponent(token)}&u=${encodeURIComponent(stream.hlsUrl)}`;
+      }
     }
 
     stream.cookieSource = usingSharedCookie ? 'shared' : 'personal';

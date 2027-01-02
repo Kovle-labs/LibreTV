@@ -109,14 +109,16 @@ export function rewriteCastM3u8(
   baseUrl: string,
   origin: string,
   expiresAt: number,
-  options: { live?: boolean } = {}
+  options: { live?: boolean; panSession?: string; onRegisterUrl?: (absUrl: string) => void } = {}
 ): string {
   return rewriteM3u8With(content, baseUrl, (absoluteUri) => {
+    options.onRegisterUrl?.(absoluteUri);
     const token = signCastToken({
       u: absoluteUri,
       e: expiresAt,
       f: 'proxy',
       ...(options.live ? { l: 1 as const } : {}),
+      ...(options.panSession ? { ps: options.panSession } : {}),
     });
     return buildCastStreamUrl(origin, token);
   });
@@ -131,9 +133,18 @@ export interface CastUpstreamResult {
 export async function fetchCastUpstream(
   targetUrl: string,
   req: Request,
-  options: { totalTimeoutMs?: number; method?: 'GET' | 'HEAD'; allowPrivate?: boolean } = {}
+  options: {
+    totalTimeoutMs?: number;
+    method?: 'GET' | 'HEAD';
+    allowPrivate?: boolean;
+    extraHeaders?: Record<string, string>;
+  } = {}
 ): Promise<CastUpstreamResult> {
-  const headers: Record<string, string> = { 'User-Agent': CAST_UA, Accept: '*/*' };
+  const headers: Record<string, string> = {
+    'User-Agent': CAST_UA,
+    Accept: '*/*',
+    ...(options.extraHeaders || {}),
+  };
   const range = req.headers.get('range');
   if (range && options.method !== 'HEAD') headers.Range = range;
 

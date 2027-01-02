@@ -2,6 +2,7 @@ package com.libretv.android.cast
 
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import java.net.URI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -62,14 +63,36 @@ class CastBridge(
                 val contentType = params.optString("contentType", "video/mpeg")
                 val protocolInfo = params.optString("protocolInfo", "http-get:*:video/mpeg:*")
                 val mode = params.optString("mode", "direct")
+                val headersObj = params.optJSONObject("headers")
+                val headers = LinkedHashMap<String, String>()
+                if (headersObj != null) {
+                    val keys = headersObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = headersObj.optString(k, "")
+                        if (k.isNotEmpty() && v.isNotEmpty() && !k.contains('\r') && !k.contains('\n') && !v.contains('\r') && !v.contains('\n')) {
+                            headers[k] = v
+                        }
+                    }
+                }
                 if (deviceId.isEmpty() || url.isEmpty()) {
                     throw IllegalArgumentException("缺少投屏参数")
                 }
                 val isHttp = url.startsWith("http://") || url.startsWith("https://")
-                if (!isHttp || !url.contains("/api/cast/stream?")) {
+                val isCloudCast = url.contains("/api/cast/stream?")
+                val isAllowedPanCdn = isAllowedPanCastUrl(url)
+                if (!isHttp || (!isCloudCast && !isAllowedPanCdn)) {
                     throw IllegalArgumentException("无效的投屏地址")
                 }
-                val usedMode = controller.play(deviceId, url, title, contentType, protocolInfo, mode)
+                val usedMode = controller.play(
+                    deviceId,
+                    url,
+                    title,
+                    contentType,
+                    protocolInfo,
+                    mode,
+                    headers.ifEmpty { null },
+                )
                 JSONObject().put("mode", usedMode).toString()
             }
             "stop" -> {
@@ -120,6 +143,22 @@ class CastBridge(
             "${JSONObject.quote(id)}, ${if (ok) "true" else "false"}, ${JSONObject.quote(payload)});"
         webView.post {
             webView.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun isAllowedPanCastUrl(rawUrl: String): Boolean {
+        return try {
+            val uri = URI(rawUrl)
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+            val host = (uri.host ?: "").lowercase()
+            host.endsWith(".quark.cn") ||
+                host.endsWith(".uc.cn") ||
+                host.endsWith(".ucweb.com") ||
+                host.endsWith(".115.com") ||
+                host.endsWith(".115cdn.net") ||
+                host.endsWith(".115cdn.com")
+        } catch (_: Throwable) {
+            false
         }
     }
 }

@@ -198,7 +198,7 @@ export async function prepareCast(
   url: string,
   title: string,
   signal?: AbortSignal,
-  options: { live?: boolean } = {}
+  options: { live?: boolean; panSession?: string } = {}
 ): Promise<CastPrepareResult> {
   const res = await fetch('/api/cast/prepare', {
     method: 'POST',
@@ -209,6 +209,7 @@ export async function prepareCast(
       title,
       origin: window.location.origin,
       ...(options.live ? { live: true } : {}),
+      ...(options.panSession ? { panSession: options.panSession } : {}),
     }),
     signal,
   });
