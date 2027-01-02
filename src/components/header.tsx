@@ -123,8 +123,11 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             </IconButton>
           </nav>
 
-          {/* 手机顶栏：只保留次要快捷图标（下载、主题），主导航全部放在底部拇指区 */}
+          {/* 手机顶栏：露出观看历史、下载与主题快捷入口 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
+            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
+              <Icon name="clock" />
+            </IconButton>
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
@@ -133,35 +136,22 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
         </div>
       </header>
 
-      {/* 手机底部固定标签栏：拇指区一键直达，不再遮挡顶部搜索框 */}
+      {/* 手机底部固定标签栏：点播 / 直播 / 设置 */}
       <nav
         aria-label="底部导航"
         className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-line bg-surface/95 backdrop-blur pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-4 h-14">
-          <BottomTabLink href="/" icon="home" active={pathname === '/' && !historyOpen && !settingsOpen}>
+        <div className="grid grid-cols-3 h-14">
+          <BottomTabLink href="/" icon="home" active={pathname === '/' && !settingsOpen}>
             点播
           </BottomTabLink>
-          <BottomTabLink href="/live" icon="bolt" active={pathname === '/live' && !historyOpen && !settingsOpen}>
+          <BottomTabLink href="/live" icon="bolt" active={pathname === '/live' && !settingsOpen}>
             直播
           </BottomTabLink>
           <BottomTabAction
-            icon="clock"
-            active={historyOpen}
-            onClick={() => {
-              setSettingsOpen(false);
-              setHistoryOpen(true);
-            }}
-          >
-            历史
-          </BottomTabAction>
-          <BottomTabAction
             icon="gear"
             active={settingsOpen}
-            onClick={() => {
-              setHistoryOpen(false);
-              setSettingsOpen(true);
-            }}
+            onClick={() => setSettingsOpen(true)}
           >
             设置
           </BottomTabAction>
