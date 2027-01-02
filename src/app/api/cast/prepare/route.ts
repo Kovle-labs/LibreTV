@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { isValidProxyUrl } from '@/lib/ssrf';
+import { allowLivePrivate, isValidProxyUrl } from '@/lib/ssrf';
 import { signCastToken } from '@/lib/cast-token';
 import { buildCastStreamUrl, publicCastOrigin } from '@/lib/cast-stream';
 import { parseProxyEnvInt } from '@/lib/proxy-handlers';
@@ -45,6 +45,15 @@ function resolveCastFormat(url: string): CastFormatInfo {
   };
 }
 
+function isValidHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /** POST /api/cast/prepare：登录态，生成电视可访问的签名投屏流地址 */
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
@@ -56,9 +65,14 @@ export async function POST(req: Request) {
   } catch {
     return jsonError('请求格式错误', 400);
   }
-  const bodyRecord = body && typeof body === 'object' ? (body as { url?: unknown; origin?: unknown }) : null;
+  const bodyRecord =
+    body && typeof body === 'object'
+      ? (body as { url?: unknown; origin?: unknown; live?: unknown })
+      : null;
   const url = bodyRecord && typeof bodyRecord.url === 'string' ? bodyRecord.url.trim() : '';
-  if (!url || !isValidProxyUrl(url)) {
+  const live = bodyRecord?.live === true;
+  const urlAllowed = live && allowLivePrivate() ? isValidHttpUrl(url) : isValidProxyUrl(url);
+  if (!url || !urlAllowed) {
     return jsonError('无效的 URL', 400);
   }
 
@@ -75,7 +89,12 @@ export async function POST(req: Request) {
   );
   const expiresAt = Date.now() + ttlSeconds * 1000;
   const info = resolveCastFormat(url);
-  const token = signCastToken({ u: url, e: expiresAt, f: info.format });
+  const token = signCastToken({
+    u: url,
+    e: expiresAt,
+    f: info.format,
+    ...(live ? { l: 1 as const } : {}),
+  });
 
   return NextResponse.json({
     castUrl: buildCastStreamUrl(origin, token),

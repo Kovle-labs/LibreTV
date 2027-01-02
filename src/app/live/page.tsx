@@ -20,6 +20,7 @@ const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => 
 import { LiveChannelList, type LiveChannelItem } from '@/components/live-channel-list';
 import { LiveEpgPanel } from '@/components/live-epg-panel';
 import { AirPlayButton } from '@/components/airplay-button';
+import { CastButton } from '@/components/cast-button';
 import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
@@ -66,6 +67,7 @@ function LiveContent() {
   const [logoFailed, setLogoFailed] = useState(false);
   const [airplayState, setAirplayState] = useState<AirPlayState>(INITIAL_AIRPLAY_STATE);
   const airplayTriggerRef = useRef<(() => boolean) | null>(null);
+  const [casting, setCasting] = useState(false);
   /** 侧栏上报的筛选排序结果（键盘换台沿此列表顺序）；ref 存储，不触发重渲染 */
   const filteredRef = useRef<LiveChannelItem[]>([]);
   /** 当前频道镜像：selectChannel 内读取最近一次播放的频道，用于记录"上一个频道" */
@@ -276,6 +278,7 @@ function LiveContent() {
                   onPrevChannel={goPrevChannel}
                   onNextChannel={goNextChannel}
                   volumeBoost={volumeBoost}
+                  paused={casting}
                   onAirPlayChange={setAirplayState}
                   onAirPlayTriggerReady={(trigger) => {
                     airplayTriggerRef.current = trigger;
@@ -340,6 +343,16 @@ function LiveContent() {
                     state={airplayState}
                     onTrigger={() => airplayTriggerRef.current?.() ?? false}
                     variant="icon"
+                  />
+                  <CastButton
+                    url={currentChannel.url}
+                    title={currentChannel.name}
+                    isLive
+                    variant="icon"
+                    onPrevChannel={goPrevChannel}
+                    onNextChannel={goNextChannel}
+                    onCastStart={() => setCasting(true)}
+                    onCastStop={() => setCasting(false)}
                   />
                   <button
                     className={cn(

@@ -41,6 +41,19 @@ describe('buildFfmpegRemuxArgs', () => {
     expect(args[ssIdx + 1]).toBe('325');
   });
 
+  it('直播模式不加 -readrate/-readrate_initial_burst 且忽略 startSeconds', () => {
+    const args = buildFfmpegRemuxArgs(
+      'http://127.0.0.1:8080/api/cast/stream?token=live',
+      [],
+      120,
+      { live: true }
+    );
+    expect(args).not.toContain('-readrate');
+    expect(args).not.toContain('-readrate_initial_burst');
+    expect(args).not.toContain('-ss');
+    expect(args.join(' ')).toContain('-c copy -f mpegts pipe:1');
+  });
+
   it('按 ffmpeg 帮助输出按需追加 allowed_segment_extensions 与 extension_picky', () => {
     const flags = parseHlsExtraFlags(
       '  -allowed_extensions <string>\n  -allowed_segment_extensions <string>\n  -extension_picky <boolean>\n'

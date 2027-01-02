@@ -67,6 +67,7 @@ describe('POST /api/cast/prepare', () => {
     expect(payload?.u).toBe('https://cdn.example.com/video/index.m3u8');
     expect(payload?.f).toBe('ts');
     expect(payload?.e).toBe(data.expiresAt);
+    expect(payload?.l).toBeUndefined();
   });
 
   it('mp4 直链返回 mp4 透传格式', async () => {
@@ -121,5 +122,53 @@ describe('POST /api/cast/prepare', () => {
     );
     const data = (await res.json()) as { castUrl: string };
     expect(data.castUrl.startsWith('https://cast.example.com/api/cast/stream?token=')).toBe(true);
+  });
+
+  it('直播请求（live=true）签发带 l=1 标记的投屏 token', async () => {
+    const res = await POST(
+      makeRequest(
+        { url: 'https://cdn.example.com/live/cctv1.flv', live: true },
+        true,
+        { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+      )
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { castUrl: string; format: string };
+    expect(data.format).toBe('ts');
+    const payload = verifyCastToken(tokenOf(data.castUrl));
+    expect(payload?.u).toBe('https://cdn.example.com/live/cctv1.flv');
+    expect(payload?.l).toBe(1);
+  });
+
+  it('内网直播源仅在 LIVE_ALLOW_PRIVATE=1 时允许签发', async () => {
+    const prev = process.env.LIVE_ALLOW_PRIVATE;
+    try {
+      delete process.env.LIVE_ALLOW_PRIVATE;
+      const blocked = await POST(
+        makeRequest(
+          { url: 'http://192.168.1.1:4022/rtp/239.0.0.1:1234', live: true },
+          true,
+          { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+        )
+      );
+      expect(blocked.status).toBe(400);
+
+      process.env.LIVE_ALLOW_PRIVATE = '1';
+      const allowed = await POST(
+        makeRequest(
+          { url: 'http://192.168.1.1:4022/rtp/239.0.0.1:1234', live: true },
+          true,
+          { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' }
+        )
+      );
+      expect(allowed.status).toBe(200);
+      const data = (await allowed.json()) as { castUrl: string };
+      const payload = verifyCastToken(tokenOf(data.castUrl));
+      expect(payload?.u).toBe('http://192.168.1.1:4022/rtp/239.0.0.1:1234');
+      expect(payload?.l).toBe(1);
+    } finally {
+      if (prev === undefined) delete process.env.LIVE_ALLOW_PRIVATE;
+      else process.env.LIVE_ALLOW_PRIVATE = prev;
+    }
   });
 });

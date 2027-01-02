@@ -54,6 +54,26 @@ describe('cast token', () => {
     expect(verifyCastToken(token)).toBeNull();
   });
 
+  it('直播标记 l=1 能正确签发与还原，非直播不含 l 字段', () => {
+    const livePayload = {
+      u: 'https://cdn.example.com/live/cctv1.m3u8',
+      e: Date.now() + 60_000,
+      f: 'ts' as const,
+      l: 1 as const,
+    };
+    const liveToken = signCastToken(livePayload);
+    expect(verifyCastToken(liveToken)).toEqual(livePayload);
+
+    const vodToken = signCastToken({
+      u: 'https://cdn.example.com/vod/index.m3u8',
+      e: Date.now() + 60_000,
+      f: 'ts',
+    });
+    const decoded = verifyCastToken(vodToken);
+    expect(decoded).not.toBeNull();
+    expect('l' in (decoded as object)).toBe(false);
+  });
+
   it('非法格式或畸形 token 校验失败', () => {
     expect(verifyCastToken('')).toBeNull();
     expect(verifyCastToken('not-a-token')).toBeNull();

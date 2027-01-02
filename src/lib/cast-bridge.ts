@@ -1,7 +1,7 @@
 /**
- * 鸿蒙客户端投屏 JS Bridge 的 Web 侧封装。
+ * 原生客户端（Android / iOS / 鸿蒙）投屏 JS Bridge 的 Web 侧封装。
  *
- * 原生侧通过 javaScriptProxy 注入 window.libretvCast.request(json)，
+ * 原生侧注入 window.libretvCast.request(json)，
  * 原生异步执行完成后通过 runJavaScript 调用
  * window.__libretvCastResponse(id, ok, payloadJson) 回传结果。
  * 本模块把该回调协议封装成 Promise，并只负责调用；没有 Bridge 时全部不可用。
@@ -129,17 +129,87 @@ export function callCastBridge<T>(
   });
 }
 
+export class CastPrepareError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'CastPrepareError';
+    this.status = status;
+  }
+}
+
+/**
+ * 判断地址是否为局域网私网直播源（如家庭 IPTV / udpxy：192.168.x.x、10.x.x.x、172.16-31.x.x、*.local）。
+ * 排除 127.0.0.1 / localhost（电视访问环回地址会指向电视自身）。
+ */
+export function isPrivateLanUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.replace(/^\[+|\]+$/g, '').toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+    if (host.endsWith('.local') || host.endsWith('.lan')) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** 构造不经云端代理的直投目标信息（供局域网 IPTV 源直投兜底使用） */
+export function buildDirectCastTarget(url: string): CastPrepareResult {
+  let pathname = '';
+  try {
+    pathname = new URL(url).pathname.toLowerCase();
+  } catch {
+    pathname = url.toLowerCase();
+  }
+  let contentType = 'video/mpeg';
+  let format: 'ts' | 'mp4' = 'ts';
+  if (pathname.endsWith('.m3u8')) {
+    contentType = 'application/vnd.apple.mpegurl';
+  } else if (pathname.endsWith('.mp4') || pathname.endsWith('.m4v') || pathname.endsWith('.mov')) {
+    contentType = 'video/mp4';
+    format = 'mp4';
+  } else if (pathname.endsWith('.webm')) {
+    contentType = 'video/webm';
+    format = 'mp4';
+  } else if (pathname.endsWith('.flv')) {
+    contentType = 'video/x-flv';
+  } else if (pathname.endsWith('.mkv')) {
+    contentType = 'video/x-matroska';
+    format = 'mp4';
+  }
+  return {
+    castUrl: url,
+    format,
+    contentType,
+    protocolInfo: `http-get:*:${contentType}:*`,
+    expiresAt: Date.now() + 12 * 60 * 60 * 1000,
+  };
+}
+
 /** 请求云端生成签名投屏地址（需要当前登录会话 Cookie） */
 export async function prepareCast(
   url: string,
   title: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { live?: boolean } = {}
 ): Promise<CastPrepareResult> {
   const res = await fetch('/api/cast/prepare', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ url, title, origin: window.location.origin }),
+    body: JSON.stringify({
+      url,
+      title,
+      origin: window.location.origin,
+      ...(options.live ? { live: true } : {}),
+    }),
     signal,
   });
   if (!res.ok) {
@@ -150,7 +220,7 @@ export async function prepareCast(
     } catch {
       /* 非 JSON 错误体 */
     }
-    throw new Error(message);
+    throw new CastPrepareError(message, res.status);
   }
   return (await res.json()) as CastPrepareResult;
 }

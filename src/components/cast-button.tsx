@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import {
+  buildDirectCastTarget,
+  CastPrepareError,
   discoverCastDevices,
   getCastPosition,
   getCastVolume,
   hasCastBridge,
+  isPrivateLanUrl,
   pauseCast,
   playCast,
   prepareCast,
@@ -18,6 +21,7 @@ import {
   withCastStartOffset,
   type CastDevice,
   type CastPlayMode,
+  type CastPrepareResult,
 } from '@/lib/cast-bridge';
 import { Drawer } from './drawer';
 import { Icon } from './icon';
@@ -63,18 +67,22 @@ function savePreferredMode(mode: CastPlayMode): void {
 }
 
 /**
- * 投屏入口：只在鸿蒙客户端注入 window.libretvCast 后显示。
- * 默认「电视直连」；支持发现 DLNA 电视、从手机当前进度起投、电视进度回写手机、
- * 换集自动续投、远程暂停/继续/拖动进度、电视音量调节与模式一键切换。
+ * 投屏入口：在 Android / iOS / 鸿蒙客户端注入 window.libretvCast 后显示。
+ * 默认「电视直连」；支持发现 DLNA 电视、点播进度起投/回写与远程拖动、
+ * 直播实时流投屏与遥控器换台、换集/换台自动续投、电视音量调节与模式一键切换。
  */
 export function CastButton({
   url,
   title,
+  isLive = false,
+  variant = 'toolbar',
   disableRelay = false,
   directHeaders,
   directFilename,
   getCurrentTime,
   getDuration,
+  onPrevChannel,
+  onNextChannel,
   onCastStart,
   onSyncProgress,
   onCastStop,
@@ -82,6 +90,10 @@ export function CastButton({
 }: {
   url: string;
   title: string;
+  /** 直播模式：不限速转封装、隐藏进度条与快进退、遥控面板改为换台控制、支持局域网 IPTV 直投兜底 */
+  isLive?: boolean;
+  /** toolbar：带文字标签的顶栏按钮（点播页）；icon：纯图标紧凑按钮（直播信息条） */
+  variant?: 'toolbar' | 'icon';
   /** 网盘 4K 源禁用云服务器中继（防止打爆公网服务器带宽），改走手机局域网中继或直连 */
   disableRelay?: boolean;
   /** 网盘原画直链所需请求头（存在时由手机端 LocalRelay 局域网中继给电视，0 云流量） */
@@ -92,6 +104,9 @@ export function CastButton({
   getCurrentTime?: () => number;
   /** 获取本机播放器总时长：TS 转封装流无总时长时兜底展示与拖动上限 */
   getDuration?: () => number;
+  /** 直播遥控面板上一台/下一台回调 */
+  onPrevChannel?: () => void;
+  onNextChannel?: () => void;
   /** 投屏真正开始播放后回调：父级用来暂停本机播放器 */
   onCastStart?: () => void;
   /** 定时把电视进度同步回手机（写入历史与续播进度） */
@@ -163,7 +178,49 @@ export function CastButton({
     };
   }, []);
 
-  // 换集 / 换源：若正在投屏，自动把新一集无缝续投到同一台电视（无需用户重新搜设备）
+  const resolveCastTarget = useCallback(
+    async (
+      targetUrl: string,
+      targetTitle: string,
+      signal: AbortSignal
+    ): Promise<CastPrepareResult> => {
+      if (disableRelay) {
+        const lowerName = (directFilename || targetUrl).toLowerCase();
+        const panContentType = lowerName.endsWith('.mkv')
+          ? 'video/x-matroska'
+          : lowerName.endsWith('.ts') || lowerName.endsWith('.m2ts')
+            ? 'video/mp2t'
+            : lowerName.includes('.m3u8')
+              ? 'application/vnd.apple.mpegurl'
+              : 'video/mp4';
+        return {
+          castUrl: targetUrl,
+          format: 'mp4',
+          contentType: panContentType,
+          protocolInfo: `http-get:*:${panContentType}:*`,
+          expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+        };
+      }
+      try {
+        return await prepareCast(targetUrl, targetTitle, signal, { live: isLive });
+      } catch (err) {
+        // 公网服务器未开 LIVE_ALLOW_PRIVATE 时会拒绝局域网 IPTV 地址（400/403），
+        // 此时手机与电视处于同一局域网，自动回退为直投原始局域网地址
+        if (
+          isLive &&
+          err instanceof CastPrepareError &&
+          (err.status === 400 || err.status === 403) &&
+          isPrivateLanUrl(targetUrl)
+        ) {
+          return buildDirectCastTarget(targetUrl);
+        }
+        throw err;
+      }
+    },
+    [disableRelay, directFilename, isLive]
+  );
+
+  // 换集 / 换台 / 换源：若正在投屏，自动把新一集/新频道无缝续投到同一台电视（无需用户重新搜设备）
   const prevUrlRef = useRef(url);
   useEffect(() => {
     if (prevUrlRef.current === url) return;
@@ -205,15 +262,18 @@ export function CastButton({
 
     void (async () => {
       try {
-        const prepared = await prepareCast(url, title, abort.signal);
+        const prepared = await resolveCastTarget(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
+        const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
+        const nextMode: CastPlayMode = hasPanHeaders ? 'relay' : currentActive.mode;
         const result = await playCast({
           deviceId: currentActive.deviceId,
           url: prepared.castUrl,
           title,
           contentType: prepared.contentType,
           protocolInfo: prepared.protocolInfo,
-          mode: currentActive.mode,
+          mode: nextMode,
+          headers: hasPanHeaders ? directHeaders : undefined,
         });
         if (seq !== playSeqRef.current) {
           void stopCast().catch(() => {});
@@ -235,15 +295,15 @@ export function CastButton({
       } catch (err) {
         if (seq !== playSeqRef.current) return;
         if (err instanceof Error && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : '切集投屏失败，请重试');
+        setError(err instanceof Error ? err.message : isLive ? '换台投屏失败，请重试' : '切集投屏失败，请重试');
       } finally {
         if (seq === playSeqRef.current) setSeeking(false);
         if (prepareAbortRef.current === abort) prepareAbortRef.current = null;
       }
     })();
-  }, [url, title, toast]);
+  }, [url, title, isLive, directHeaders, resolveCastTarget, toast]);
 
-  // 投屏期间每 2.5 秒轮询电视进度并同步回手机观看记录
+  // 投屏期间每 2.5 秒轮询电视状态（点播同时把进度同步回手机观看记录）
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
@@ -252,19 +312,21 @@ export function CastButton({
       try {
         const info = await getCastPosition();
         if (cancelled || !activeRef.current) return;
-        const cur = activeRef.current;
-        const knownDuration = Math.max(
-          info.duration > 0 ? info.duration : 0,
-          getDurationRef.current?.() ?? 0
-        );
-        const rawPos = cur.format === 'ts' ? cur.startOffset + info.position : info.position;
-        const clampedPos = knownDuration > 0 ? Math.min(rawPos, knownDuration) : rawPos;
-        if (knownDuration > 0) setTvDuration(knownDuration);
-        if (info.position > 0 || cur.startOffset > 0) {
-          setTvPosition(clampedPos);
-          tvPositionRef.current = clampedPos;
-          if (knownDuration > 0 && clampedPos > 0) {
-            onSyncProgressRef.current?.(clampedPos, knownDuration);
+        if (!isLive) {
+          const cur = activeRef.current;
+          const knownDuration = Math.max(
+            info.duration > 0 ? info.duration : 0,
+            getDurationRef.current?.() ?? 0
+          );
+          const rawPos = cur.format === 'ts' ? cur.startOffset + info.position : info.position;
+          const clampedPos = knownDuration > 0 ? Math.min(rawPos, knownDuration) : rawPos;
+          if (knownDuration > 0) setTvDuration(knownDuration);
+          if (info.position > 0 || cur.startOffset > 0) {
+            setTvPosition(clampedPos);
+            tvPositionRef.current = clampedPos;
+            if (knownDuration > 0 && clampedPos > 0) {
+              onSyncProgressRef.current?.(clampedPos, knownDuration);
+            }
           }
         }
         const upperState = info.state.toUpperCase();
@@ -285,7 +347,7 @@ export function CastButton({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [active]);
+  }, [active, isLive]);
 
   // 打开「正在投屏」抽屉时同步一次电视音量
   useEffect(() => {
@@ -368,34 +430,18 @@ export function CastButton({
       setStartingId(device.id);
       setError('');
       try {
-        const currentSec = Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
-        const durationSec = Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
+        const currentSec = isLive ? 0 : Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
+        const durationSec = isLive ? 0 : Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
 
         // 网盘 4K 源绝不经过云服务器 /api/cast 中继：
         // 若携带 directHeaders（夸克/UC/115 原画直链），交由手机端局域网 LocalRelay 补 Header 推给电视（0 云流量）
         const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
         const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : disableRelay ? 'direct' : preferredMode;
-        const lowerName = (directFilename || url).toLowerCase();
-        const panContentType = lowerName.endsWith('.mkv')
-          ? 'video/x-matroska'
-          : lowerName.endsWith('.ts') || lowerName.endsWith('.m2ts')
-            ? 'video/mp2t'
-            : lowerName.includes('.m3u8')
-              ? 'application/vnd.apple.mpegurl'
-              : 'video/mp4';
-        const prepared = disableRelay
-          ? {
-              castUrl: url,
-              format: 'mp4' as const,
-              contentType: panContentType,
-              protocolInfo: `http-get:*:${panContentType}:*`,
-              expiresAt: Date.now() + 2 * 60 * 60 * 1000,
-            }
-          : await prepareCast(url, title, abort.signal);
+        const prepared = await resolveCastTarget(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
 
-        // TS 转封装流：直接带 start=<秒> 让云端 ffmpeg 从当前播放进度起流
-        const startOffset = !disableRelay && prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
+        // 点播 TS 转封装流：直接带 start=<秒> 让云端 ffmpeg 从当前播放进度起流
+        const startOffset = !isLive && !disableRelay && prepared.format === 'ts' && currentSec >= 5 ? currentSec : 0;
         const playUrl =
           startOffset > 0 ? withCastStartOffset(prepared.castUrl, startOffset) : prepared.castUrl;
 
@@ -408,21 +454,21 @@ export function CastButton({
           mode: effectiveMode,
           headers: hasPanHeaders ? directHeaders : undefined,
         });
-        // playCast 期间用户已换集/卸载/取消：原生可能已开始投屏，主动补发一次 stop
+        // playCast 期间用户已换集/换台/卸载/取消：原生可能已开始投屏，主动补发一次 stop
         if (seq !== playSeqRef.current) {
           void stopCast().catch(() => {});
           return;
         }
-        // MP4 直链：起播后尝试用 DLNA Seek 跳到手机当前进度
-        if (prepared.format === 'mp4' && currentSec >= 5) {
+        // 点播 MP4 直链：起播后尝试用 DLNA Seek 跳到手机当前进度
+        if (!isLive && prepared.format === 'mp4' && currentSec >= 5) {
           void seekCast(currentSec).catch(() => {});
         }
-        const initialPos = currentSec >= 5 ? currentSec : 0;
+        const initialPos = !isLive && currentSec >= 5 ? currentSec : 0;
         setTvPosition(initialPos);
         tvPositionRef.current = initialPos;
         if (durationSec > 0) setTvDuration(durationSec);
         setTvPaused(false);
-        // 保持抽屉打开并直接切到遥控面板，方便用户顺手调音量或进度
+        // 保持抽屉打开并直接切到遥控面板，方便用户顺手调音量或换台/进度
         setActiveCast({
           deviceId: device.id,
           deviceName: device.name,
@@ -452,7 +498,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, preferredMode, disableRelay, directHeaders, directFilename, toast]
+    [url, title, isLive, preferredMode, disableRelay, directHeaders, resolveCastTarget, toast]
   );
 
   const handleTogglePause = useCallback(async () => {
@@ -534,9 +580,9 @@ export function CastButton({
     setSwitchingMode(true);
     setError('');
     try {
-      const resumeAt = Math.max(0, Math.floor(tvPositionRef.current));
+      const resumeAt = isLive ? 0 : Math.max(0, Math.floor(tvPositionRef.current));
       const nextUrl =
-        cur.format === 'ts' && resumeAt > 0
+        !isLive && cur.format === 'ts' && resumeAt > 0
           ? withCastStartOffset(cur.baseCastUrl, resumeAt)
           : cur.baseCastUrl;
       const result = await playCast({
@@ -547,7 +593,7 @@ export function CastButton({
         protocolInfo: cur.protocolInfo,
         mode: targetMode,
       });
-      if (cur.format === 'mp4' && resumeAt > 0) {
+      if (!isLive && cur.format === 'mp4' && resumeAt > 0) {
         void seekCast(resumeAt).catch(() => {});
       }
       setPreferredMode(targetMode);
@@ -555,7 +601,7 @@ export function CastButton({
       setActiveCast({
         ...cur,
         mode: result.mode,
-        startOffset: cur.format === 'ts' ? resumeAt : 0,
+        startOffset: !isLive && cur.format === 'ts' ? resumeAt : 0,
       });
       setTvPaused(false);
       toast(
@@ -567,7 +613,7 @@ export function CastButton({
     } finally {
       setSwitchingMode(false);
     }
-  }, [switchingMode, toast]);
+  }, [isLive, switchingMode, toast]);
 
   const commitVolume = useCallback((nextVol: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVol)));
@@ -611,42 +657,64 @@ export function CastButton({
     setError('');
     setDragPos(null);
     dragPosRef.current = null;
-    onCastStopRef.current?.(lastPos);
+    onCastStopRef.current?.(isLive ? 0 : lastPos);
     toast('已停止投屏', 'info');
-  }, [toast]);
+  }, [isLive, toast]);
 
   if (!supported || !url) return null;
 
   const displayedPos = dragPos !== null ? dragPos : tvPosition;
   const sliderMax = Math.max(tvDuration, displayedPos, 1);
+  const triggerLabel = active ? `正在投屏到 ${active.deviceName}` : '投屏到电视';
 
   return (
     <>
-      <button
-        type="button"
-        className={cn(
-          'btn-ghost btn-sm relative',
-          active && 'border-accent/50 bg-accent/10 text-accent',
-          className
-        )}
-        onClick={handleOpen}
-        title={active ? `正在投屏到 ${active.deviceName}` : '投屏到电视'}
-        aria-label={active ? `正在投屏到 ${active.deviceName}` : '投屏到电视'}
-      >
-        <span className="relative flex items-center justify-center">
-          <Icon name="cast" className={cn('w-4 h-4', active && 'text-accent')} />
-          {active && (
-            <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent animate-pulse" />
+      {variant === 'icon' ? (
+        <button
+          type="button"
+          className={cn(
+            'relative rounded-md p-2 transition-colors',
+            active
+              ? 'text-accent bg-accent/10'
+              : 'text-muted hover:text-accent hover:bg-hover',
+            className
           )}
-        </span>
-        <span className="hidden sm:inline">{active ? '遥控' : '投屏'}</span>
-        <span className="sr-only sm:hidden">{active ? '投屏遥控' : '投屏'}</span>
-      </button>
+          onClick={handleOpen}
+          title={triggerLabel}
+          aria-label={triggerLabel}
+        >
+          <Icon name="cast" className="w-4 h-4" />
+          {active && (
+            <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+          )}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={cn(
+            'btn-ghost btn-sm relative',
+            active && 'border-accent/50 bg-accent/10 text-accent',
+            className
+          )}
+          onClick={handleOpen}
+          title={triggerLabel}
+          aria-label={triggerLabel}
+        >
+          <span className="relative flex items-center justify-center">
+            <Icon name="cast" className={cn('w-4 h-4', active && 'text-accent')} />
+            {active && (
+              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent animate-pulse" />
+            )}
+          </span>
+          <span className="hidden sm:inline">{active ? '遥控' : '投屏'}</span>
+          <span className="sr-only sm:hidden">{active ? '投屏遥控' : '投屏'}</span>
+        </button>
+      )}
 
       <Drawer
         open={open}
         onClose={handleClose}
-        title={active ? '投屏遥控' : '投屏到电视'}
+        title={active ? (isLive ? '直播投屏遥控' : '投屏遥控') : (isLive ? '投屏直播到电视' : '投屏到电视')}
         mobileSheet
       >
         {active ? (
@@ -683,50 +751,75 @@ export function CastButton({
                 </button>
               </div>
 
-              {/* 进度条 + 拖拽时间气泡 */}
-              <div className="space-y-2">
-                {dragPos !== null && (
-                  <div className="flex justify-center">
-                    <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-on-accent tabular-nums shadow-sm">
-                      松手跳转到 {formatTime(dragPos)}
-                    </span>
-                  </div>
-                )}
-                <input
-                  type="range"
-                  min={0}
-                  max={sliderMax}
-                  step={1}
-                  value={Math.min(displayedPos, sliderMax)}
-                  disabled={seeking || tvDuration <= 0}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    dragPosRef.current = val;
-                    setDragPos(val);
-                  }}
-                  onPointerUp={commitDragSeek}
-                  onTouchEnd={commitDragSeek}
-                  onMouseUp={commitDragSeek}
-                  onKeyUp={commitDragSeek}
-                  className="w-full h-2 accent-accent cursor-pointer disabled:opacity-50"
-                  aria-label="投屏播放进度"
-                />
-                <div className="flex items-center justify-between text-xs text-faint tabular-nums">
-                  <span>{formatTime(displayedPos)}</span>
-                  <span>{seeking ? '正在缓冲跳转…' : tvDuration > 0 ? formatTime(tvDuration) : '--:--'}</span>
+              {/* 点播显示进度条；直播显示实时状态条 */}
+              {isLive ? (
+                <div className="flex items-center justify-between rounded-lg bg-chip/70 px-3 py-2 text-xs">
+                  <span className="flex items-center gap-2 font-medium text-content">
+                    <span className="live-dot shrink-0" />
+                    正在电视直播
+                  </span>
+                  <span className="text-faint">
+                    {seeking ? '正在切换频道…' : tvPaused ? '已暂停' : '实时播放中'}
+                  </span>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-2">
+                  {dragPos !== null && (
+                    <div className="flex justify-center">
+                      <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-medium text-on-accent tabular-nums shadow-sm">
+                        松手跳转到 {formatTime(dragPos)}
+                      </span>
+                    </div>
+                  )}
+                  <input
+                    type="range"
+                    min={0}
+                    max={sliderMax}
+                    step={1}
+                    value={Math.min(displayedPos, sliderMax)}
+                    disabled={seeking || tvDuration <= 0}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      dragPosRef.current = val;
+                      setDragPos(val);
+                    }}
+                    onPointerUp={commitDragSeek}
+                    onTouchEnd={commitDragSeek}
+                    onMouseUp={commitDragSeek}
+                    onKeyUp={commitDragSeek}
+                    className="w-full h-2 accent-accent cursor-pointer disabled:opacity-50"
+                    aria-label="投屏播放进度"
+                  />
+                  <div className="flex items-center justify-between text-xs text-faint tabular-nums">
+                    <span>{formatTime(displayedPos)}</span>
+                    <span>{seeking ? '正在缓冲跳转…' : tvDuration > 0 ? formatTime(tvDuration) : '--:--'}</span>
+                  </div>
+                </div>
+              )}
 
-              {/* 大号居中播放控制区 */}
+              {/* 大号居中播放控制区：点播快退/快进，直播上一台/下一台 */}
               <div className="flex items-center justify-center gap-5 pt-1">
-                <button
-                  type="button"
-                  disabled={seeking}
-                  className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
-                  onClick={() => { void handleSeekTo(Math.max(0, tvPosition - 15)); }}
-                >
-                  -15s
-                </button>
+                {isLive ? (
+                  onPrevChannel && (
+                    <button
+                      type="button"
+                      disabled={seeking}
+                      className="flex h-11 px-3.5 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                      onClick={onPrevChannel}
+                    >
+                      上一台
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={seeking}
+                    className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                    onClick={() => { void handleSeekTo(Math.max(0, tvPosition - 15)); }}
+                  >
+                    -15s
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={seeking}
@@ -746,14 +839,27 @@ export function CastButton({
                     </svg>
                   )}
                 </button>
-                <button
-                  type="button"
-                  disabled={seeking}
-                  className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
-                  onClick={() => { void handleSeekTo(tvPosition + 15); }}
-                >
-                  +15s
-                </button>
+                {isLive ? (
+                  onNextChannel && (
+                    <button
+                      type="button"
+                      disabled={seeking}
+                      className="flex h-11 px-3.5 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                      onClick={onNextChannel}
+                    >
+                      下一台
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    disabled={seeking}
+                    className="flex h-11 w-14 items-center justify-center rounded-full border border-line bg-chip text-xs font-medium text-content transition-all active:scale-90 hover:bg-hover disabled:opacity-40"
+                    onClick={() => { void handleSeekTo(tvPosition + 15); }}
+                  >
+                    +15s
+                  </button>
+                )}
               </div>
 
               {/* 电视音量控制 */}
@@ -939,7 +1045,10 @@ export function CastButton({
             )}
 
             <p className="pt-1 text-[11px] leading-relaxed text-faint">
-              默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。投屏中切换剧集会自动续投到同一台电视。
+              默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。
+              {isLive
+                ? '投屏中切换频道会自动续投到同一台电视。'
+                : '投屏中切换剧集会自动续投到同一台电视。'}
             </p>
           </div>
         )}

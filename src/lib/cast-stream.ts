@@ -108,10 +108,16 @@ export function rewriteCastM3u8(
   content: string,
   baseUrl: string,
   origin: string,
-  expiresAt: number
+  expiresAt: number,
+  options: { live?: boolean } = {}
 ): string {
   return rewriteM3u8With(content, baseUrl, (absoluteUri) => {
-    const token = signCastToken({ u: absoluteUri, e: expiresAt, f: 'proxy' });
+    const token = signCastToken({
+      u: absoluteUri,
+      e: expiresAt,
+      f: 'proxy',
+      ...(options.live ? { l: 1 as const } : {}),
+    });
     return buildCastStreamUrl(origin, token);
   });
 }
@@ -125,7 +131,7 @@ export interface CastUpstreamResult {
 export async function fetchCastUpstream(
   targetUrl: string,
   req: Request,
-  options: { totalTimeoutMs?: number; method?: 'GET' | 'HEAD' } = {}
+  options: { totalTimeoutMs?: number; method?: 'GET' | 'HEAD'; allowPrivate?: boolean } = {}
 ): Promise<CastUpstreamResult> {
   const headers: Record<string, string> = { 'User-Agent': CAST_UA, Accept: '*/*' };
   const range = req.headers.get('range');
@@ -138,7 +144,7 @@ export async function fetchCastUpstream(
   return fetchWithSafeRedirects(
     targetUrl,
     { headers, signal, method: options.method || 'GET' },
-    { headerTimeoutMs: CAST_HEADER_TIMEOUT_MS }
+    { headerTimeoutMs: CAST_HEADER_TIMEOUT_MS, allowPrivate: Boolean(options.allowPrivate) }
   );
 }
 
@@ -207,27 +213,32 @@ export async function sniffM3u8Response(
         }
         return { m3u8: new TextDecoder('utf-8').decode(concatUint8(rest, restTotal)), response: null };
       }
+      let headPushed = false;
       const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          if (head.length > 0) controller.enqueue(head);
-          if (done) {
-            controller.close();
-            return;
-          }
-          void (async () => {
-            try {
-              for (;;) {
-                const step = await reader.read();
-                if (step.done) {
-                  controller.close();
-                  return;
-                }
-                if (step.value && step.value.length > 0) controller.enqueue(step.value);
-              }
-            } catch (err) {
-              controller.error(err);
+        async pull(controller) {
+          if (!headPushed) {
+            headPushed = true;
+            if (head.length > 0) {
+              controller.enqueue(head);
+              if (done) controller.close();
+              return;
             }
-          })();
+            if (done) {
+              controller.close();
+              return;
+            }
+          }
+          for (;;) {
+            const step = await reader.read();
+            if (step.done) {
+              controller.close();
+              return;
+            }
+            if (step.value && step.value.length > 0) {
+              controller.enqueue(step.value);
+              return;
+            }
+          }
         },
         cancel(reason) {
           return reader.cancel(reason);

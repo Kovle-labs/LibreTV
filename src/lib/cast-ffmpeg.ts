@@ -47,22 +47,32 @@ function detectHlsExtraFlags(ffmpegPath: string): string[] {
   }
 }
 
+export interface FfmpegRemuxArgsOptions {
+  /** 直播流模式：不限速（上游已是实时流，加 -readrate 会导致时间戳抖动卡顿/延迟累积），也不传 -ss */
+  live?: boolean;
+}
+
 export function buildFfmpegRemuxArgs(
   inputUrl: string,
   extraHlsFlags: string[] = [],
-  startSeconds = 0
+  startSeconds = 0,
+  options: FfmpegRemuxArgsOptions = {}
 ): string[] {
+  const live = Boolean(options.live);
   const safeStart =
-    Number.isFinite(startSeconds) && startSeconds > 0
+    !live && Number.isFinite(startSeconds) && startSeconds > 0
       ? Math.min(Math.floor(startSeconds), 86_400)
       : 0;
   const args: string[] = [
     '-hide_banner',
     '-loglevel', 'error',
     '-nostdin',
-    // 先突发输出 12 秒填满电视解码缓冲避免起播/网络抖动卡顿，随后按 1x 实时速率限流避免中转内存膨胀
-    '-readrate', '1',
-    '-readrate_initial_burst', '12',
+  ];
+  if (!live) {
+    // 点播：先突发输出 12 秒填满电视解码缓冲避免起播/网络抖动卡顿，随后按 1x 实时速率限流避免中转内存膨胀
+    args.push('-readrate', '1', '-readrate_initial_burst', '12');
+  }
+  args.push(
     // 纵深防御：即使清单里混入未重写的 URL，也禁止 ffmpeg 走 file/https 等协议
     '-protocol_whitelist', 'http,tcp,crypto',
     // 站内重写后的分片与 AES-128 密钥地址均为 /api/cast/stream?token=...（无 .ts/.key 后缀），
@@ -71,7 +81,7 @@ export function buildFfmpegRemuxArgs(
     ...extraHlsFlags,
     // 上游分片静默卡死时让 ffmpeg 超时退出，避免进程无限挂起
     '-rw_timeout', '15000000',
-  ];
+  );
   if (safeStart > 0) {
     // 放在 -i 之前：HLS 解复用器会直接跳到目标分片，无需下载前面已看过的内容
     args.push('-ss', String(safeStart));
@@ -90,10 +100,11 @@ export type FfmpegRemuxProcess = ChildProcessByStdio<null, Readable, Readable>;
 export function spawnFfmpegRemux(
   inputUrl: string,
   ffmpegPath = process.env.CAST_FFMPEG_PATH?.trim() || 'ffmpeg',
-  startSeconds = 0
+  startSeconds = 0,
+  options: FfmpegRemuxArgsOptions = {}
 ): FfmpegRemuxProcess {
   const extraFlags = detectHlsExtraFlags(ffmpegPath);
-  return spawn(ffmpegPath, buildFfmpegRemuxArgs(inputUrl, extraFlags, startSeconds), {
+  return spawn(ffmpegPath, buildFfmpegRemuxArgs(inputUrl, extraFlags, startSeconds, options), {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -104,9 +115,10 @@ export type OpenRemuxResult =
 
 interface OpenRemuxOptions {
   timeoutMs?: number;
-  spawnFn?: (inputUrl: string, startSeconds?: number) => FfmpegRemuxProcess;
+  spawnFn?: (inputUrl: string, startSeconds?: number, options?: FfmpegRemuxArgsOptions) => FfmpegRemuxProcess;
   signal?: AbortSignal;
   startSeconds?: number;
+  live?: boolean;
 }
 
 /**
@@ -118,10 +130,13 @@ export async function openFfmpegRemux(
   options: OpenRemuxOptions = {}
 ): Promise<OpenRemuxResult> {
   const timeoutMs = options.timeoutMs ?? FFMPEG_FIRST_CHUNK_TIMEOUT_MS;
-  const startSeconds = options.startSeconds ?? 0;
+  const live = Boolean(options.live);
+  const startSeconds = live ? 0 : (options.startSeconds ?? 0);
   const spawnFn =
-    options.spawnFn ?? ((url: string, start?: number) => spawnFfmpegRemux(url, undefined, start ?? 0));
-  const child = spawnFn(inputUrl, startSeconds);
+    options.spawnFn ??
+    ((url: string, start?: number, argsOpts?: FfmpegRemuxArgsOptions) =>
+      spawnFfmpegRemux(url, undefined, start ?? 0, argsOpts));
+  const child = spawnFn(inputUrl, startSeconds, { live });
 
   let stderr = '';
   child.stderr.setEncoding('utf8');

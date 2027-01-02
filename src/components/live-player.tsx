@@ -65,6 +65,8 @@ interface LivePlayerProps {
   onAirPlayChange?: (state: AirPlayState) => void;
   /** 暴露唤起系统 AirPlay 面板的触发器，供页面工具栏按钮调用 */
   onAirPlayTriggerReady?: (trigger: (() => boolean) | null) => void;
+  /** 外部暂停（如 DLNA 投屏期间静音/暂停手机端，换台时也不自动起播） */
+  paused?: boolean;
 }
 
 export function LivePlayer({
@@ -75,6 +77,7 @@ export function LivePlayer({
   volumeBoost,
   onAirPlayChange,
   onAirPlayTriggerReady,
+  paused = false,
 }: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -103,6 +106,9 @@ export function LivePlayer({
   const onAirPlayTriggerReadyRef = useRef(onAirPlayTriggerReady);
   onAirPlayTriggerReadyRef.current = onAirPlayTriggerReady;
   const airplayWirelessRef = useRef(false);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const prevPausedRef = useRef(paused);
 
   // url 变化即换台：显示频道名 2.5s
   useEffect(() => {
@@ -124,7 +130,7 @@ export function LivePlayer({
   useEffect(() => {
     if (!containerRef.current || !url) return;
     setError('');
-    setLoading(true);
+    setLoading(!pausedRef.current);
     setShowPoster(true);
 
     let playbackStarted = false;
@@ -178,7 +184,7 @@ export function LivePlayer({
       video.removeAttribute('crossorigin');
       video.src = mediaUrl;
       video.load();
-      video.play().catch(() => {});
+      if (!pausedRef.current) video.play().catch(() => {});
     };
 
     /** macOS Safari 等桌面端从 hls.js 平滑切回原生 HLS 以支持 AirPlay 推流 */
@@ -237,7 +243,7 @@ export function LivePlayer({
             showHint('该频道为 H.265 编码，当前浏览器可能无法解码，建议用 Edge/Safari');
           }
         }
-        video.play().catch(() => {});
+        if (!pausedRef.current) video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (disposed || destroyed) return;
@@ -327,7 +333,7 @@ export function LivePlayer({
         }
         setError(`直播流加载失败（${errType}），请尝试其他频道`);
       });
-      player.play().catch(() => {});
+      if (!pausedRef.current) player.play().catch(() => {});
     };
 
     const engine = engineOf(url);
@@ -367,7 +373,7 @@ export function LivePlayer({
       // 原生容器统一用 'mp4'（仅用于选择处理函数，实际容器由浏览器嗅探）
       type: engine === 'flv' ? 'flv' : engine === 'native' ? 'mp4' : 'm3u8',
       volume: 0.9,
-      autoplay: true,
+      autoplay: !pausedRef.current,
       // —— 直播态：关闭点播专属能力 ——
       pip: true,
       screenshot: false,
@@ -456,9 +462,9 @@ export function LivePlayer({
       } catch { /* 忽略 */ }
     });
 
-    // 15s 内未起播则提示
+    // 15s 内未起播则提示（外部暂停如 DLNA 投屏期间跳过超时判定）
     const startTimer = setTimeout(() => {
-      if (!playbackStarted && !disposed && !destroyed) {
+      if (!playbackStarted && !pausedRef.current && !disposed && !destroyed) {
         setError('频道加载超时，可能该源已失效，请尝试其他频道');
       }
     }, 15000);
@@ -496,6 +502,29 @@ export function LivePlayer({
       volumeBoostRef.current?.setBoost(false);
     }
   }, [volumeBoost]);
+
+  // —— 外部暂停控制（DLNA 投屏开始暂停本机、结束投屏恢复播放） ——
+  useEffect(() => {
+    const wasPaused = prevPausedRef.current;
+    prevPausedRef.current = paused;
+    const art = artRef.current;
+    if (!art) return;
+    if (paused) {
+      try {
+        art.pause();
+      } catch {
+        /* 忽略 */
+      }
+      setLoading(false);
+    } else if (wasPaused) {
+      try {
+        const p = art.play?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }, [paused]);
 
   return (
     <div className="relative w-full h-full">

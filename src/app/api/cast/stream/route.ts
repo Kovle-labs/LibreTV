@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { jsonError } from '@/lib/api-guard';
 import { isPasswordConfigured } from '@/lib/auth';
-import { isValidProxyUrl } from '@/lib/ssrf';
+import { allowLivePrivate, isValidProxyUrl } from '@/lib/ssrf';
 import { signCastToken, verifyCastToken, type CastTokenPayload } from '@/lib/cast-token';
 import {
   buildCastM3u8Response,
@@ -34,6 +34,15 @@ function upstreamErrorResponse(err: unknown): NextResponse {
   );
 }
 
+function isValidHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function authorize(req: Request): { payload: CastTokenPayload | null; error: NextResponse | null } {
   if (!isPasswordConfigured()) {
     return { payload: null, error: jsonError('服务器未设置 PASSWORD 环境变量', 503) };
@@ -43,7 +52,11 @@ function authorize(req: Request): { payload: CastTokenPayload | null; error: Nex
   if (!payload) {
     return { payload: null, error: jsonError('投屏链接无效或已过期', 401) };
   }
-  if (!isValidProxyUrl(payload.u)) {
+  const urlAllowed =
+    payload.l === 1 && allowLivePrivate()
+      ? isValidHttpUrl(payload.u)
+      : isValidProxyUrl(payload.u);
+  if (!urlAllowed) {
     return { payload: null, error: jsonError('无效的 URL', 400) };
   }
   return { payload, error: null };
@@ -82,7 +95,10 @@ export async function HEAD(req: Request) {
     return new NextResponse(null, { status: 200, headers: buildCastTsHeaders() });
   }
   try {
-    const { res } = await fetchCastUpstream(auth.payload.u, req, { method: 'HEAD' });
+    const { res } = await fetchCastUpstream(auth.payload.u, req, {
+      method: 'HEAD',
+      allowPrivate: auth.payload.l === 1,
+    });
     return new NextResponse(null, {
       status: res.status,
       headers: buildCastPassThroughHeaders(res),
@@ -93,9 +109,10 @@ export async function HEAD(req: Request) {
 }
 
 async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Response> {
+  const isLive = payload.l === 1;
   let result: Awaited<ReturnType<typeof fetchCastUpstream>>;
   try {
-    result = await fetchCastUpstream(payload.u, req);
+    result = await fetchCastUpstream(payload.u, req, { allowPrivate: isLive });
   } catch (err) {
     return upstreamErrorResponse(err);
   }
@@ -118,7 +135,7 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
         502
       );
     }
-    return buildCastM3u8Response(rewriteCastM3u8(text, finalUrl, origin, payload.e));
+    return buildCastM3u8Response(rewriteCastM3u8(text, finalUrl, origin, payload.e, { live: isLive }));
   }
 
   // 嗅探 #EXTM3U：覆盖无 .m3u8 后缀、Content-Type 为 text/plain/octet-stream 的 HLS 源，
@@ -133,21 +150,35 @@ async function handleProxy(req: Request, payload: CastTokenPayload): Promise<Res
     );
   }
   if (sniffed.m3u8 !== null) {
-    return buildCastM3u8Response(rewriteCastM3u8(sniffed.m3u8, finalUrl, origin, payload.e));
+    return buildCastM3u8Response(
+      rewriteCastM3u8(sniffed.m3u8, finalUrl, origin, payload.e, { live: isLive })
+    );
   }
   return buildCastPassThroughResponse(sniffed.response ?? res);
 }
 
 async function handleRemux(req: Request, payload: CastTokenPayload): Promise<Response> {
+  const isLive = payload.l === 1;
   const rawStart = new URL(req.url).searchParams.get('start');
   const parsedStart = rawStart ? Number(rawStart) : 0;
   const startSeconds =
-    Number.isFinite(parsedStart) && parsedStart > 0 ? Math.min(Math.floor(parsedStart), 86_400) : 0;
+    !isLive && Number.isFinite(parsedStart) && parsedStart > 0
+      ? Math.min(Math.floor(parsedStart), 86_400)
+      : 0;
 
   // ffmpeg 通过站内回环读取签名清单，分片请求仍走本站代理与 SSRF 校验
-  const proxyToken = signCastToken({ u: payload.u, e: payload.e, f: 'proxy' });
+  const proxyToken = signCastToken({
+    u: payload.u,
+    e: payload.e,
+    f: 'proxy',
+    ...(isLive ? { l: 1 as const } : {}),
+  });
   const inputUrl = buildCastStreamUrl(castInternalOrigin(), proxyToken);
-  const opened = await openFfmpegRemux(inputUrl, { signal: req.signal, startSeconds });
+  const opened = await openFfmpegRemux(inputUrl, {
+    signal: req.signal,
+    startSeconds,
+    live: isLive,
+  });
   if (!opened.ok) {
     return jsonError(opened.message, opened.status);
   }

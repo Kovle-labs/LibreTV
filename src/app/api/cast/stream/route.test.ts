@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   upstream: null as null | (() => Promise<{ res: Response; finalUrl: string }>),
   upstreamCalls: [] as Array<{ url: string; init: RequestInit | undefined }>,
   remuxResult: null as null | { ok: true; stream: ReadableStream<Uint8Array>; kill: () => void } | { ok: false; status: number; message: string },
-  remuxCalls: [] as string[],
+  remuxCalls: [] as Array<{ inputUrl: string; live?: boolean; startSeconds?: number }>,
 }));
 
 vi.mock('@/lib/fetch-utils', () => ({
@@ -18,8 +18,8 @@ vi.mock('@/lib/fetch-utils', () => ({
 }));
 
 vi.mock('@/lib/cast-ffmpeg', () => ({
-  openFfmpegRemux: vi.fn(async (inputUrl: string) => {
-    state.remuxCalls.push(inputUrl);
+  openFfmpegRemux: vi.fn(async (inputUrl: string, options?: { live?: boolean; startSeconds?: number }) => {
+    state.remuxCalls.push({ inputUrl, live: options?.live, startSeconds: options?.startSeconds });
     if (!state.remuxResult) throw new Error('no remux mock');
     return state.remuxResult;
   }),
@@ -223,7 +223,7 @@ describe('GET /api/cast/stream', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('video/mpeg');
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([0x47, 0x40, 0x00, 0x10]));
-    const inputUrl = state.remuxCalls[0] || '';
+    const inputUrl = state.remuxCalls[0]?.inputUrl || '';
     expect(inputUrl.startsWith('http://127.0.0.1:8080/api/cast/stream?token=')).toBe(true);
     const inputToken = new URL(inputUrl).searchParams.get('token') || '';
     expect(verifyCastToken(inputToken)).toEqual({
@@ -231,6 +231,72 @@ describe('GET /api/cast/stream', () => {
       e: expiresAt,
       f: 'proxy',
     });
+    expect(state.remuxCalls[0]?.live).toBe(false);
+  });
+
+  it('直播 token（l=1）在 ts 模式下透传 live=true 且忽略 start 参数', async () => {
+    state.remuxResult = {
+      ok: true,
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x47, 0x40, 0x00, 0x10]));
+          controller.close();
+        },
+      }),
+      kill: vi.fn(),
+    };
+    const expiresAt = Date.now() + 60_000;
+    const token = signCastToken({ u: 'https://cdn.example.com/live/cctv1.m3u8', e: expiresAt, f: 'ts', l: 1 });
+    const req = new Request(
+      `https://tv.example.com/api/cast/stream?token=${encodeURIComponent(token)}&start=30`,
+      { headers: { 'x-forwarded-host': 'tv.example.com', 'x-forwarded-proto': 'https' } }
+    );
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(state.remuxCalls[0]?.live).toBe(true);
+    expect(state.remuxCalls[0]?.startSeconds).toBe(0);
+    const inputToken = new URL(state.remuxCalls[0]!.inputUrl).searchParams.get('token') || '';
+    expect(verifyCastToken(inputToken)).toEqual({
+      u: 'https://cdn.example.com/live/cctv1.m3u8',
+      e: expiresAt,
+      f: 'proxy',
+      l: 1,
+    });
+  });
+
+  it('直播私网地址在 LIVE_ALLOW_PRIVATE=1 时放行并向下游分片传递 l=1，未开启时拒绝', async () => {
+    const prev = process.env.LIVE_ALLOW_PRIVATE;
+    const expiresAt = Date.now() + 60_000;
+    const token = signCastToken({ u: 'http://192.168.1.10:8080/live/index.m3u8', e: expiresAt, f: 'proxy', l: 1 });
+    try {
+      delete process.env.LIVE_ALLOW_PRIVATE;
+      const blocked = await GET(makeRequest(token));
+      expect(blocked.status).toBe(400);
+
+      process.env.LIVE_ALLOW_PRIVATE = '1';
+      state.upstream = async () => ({
+        res: new Response('#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n', {
+          status: 200,
+          headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+        }),
+        finalUrl: 'http://192.168.1.10:8080/live/index.m3u8',
+      });
+      const allowed = await GET(makeRequest(token));
+      expect(allowed.status).toBe(200);
+      const text = await allowed.text();
+      const segLine = text.split('\n').find((line) => line.includes('/api/cast/stream?token='));
+      expect(segLine).toBeTruthy();
+      const childPayload = verifyCastToken(new URL(segLine!).searchParams.get('token') || '');
+      expect(childPayload).toEqual({
+        u: 'http://192.168.1.10:8080/live/seg1.ts',
+        e: expiresAt,
+        f: 'proxy',
+        l: 1,
+      });
+    } finally {
+      if (prev === undefined) delete process.env.LIVE_ALLOW_PRIVATE;
+      else process.env.LIVE_ALLOW_PRIVATE = prev;
+    }
   });
 
   it('ts 模式 ffmpeg 启动失败返回对应状态码与错误信息', async () => {
