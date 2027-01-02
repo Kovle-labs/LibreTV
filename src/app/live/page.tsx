@@ -305,40 +305,39 @@ function LiveContent() {
               )}
             </div>
 
-            {/* 频道信息条 */}
+            {/* 频道信息条：移动端上下两行（完整展示频道名 + 独立操作行），桌面端单行左右排布 */}
             {currentChannel && (
-              <div className="bg-surface-raised border border-line rounded-lg p-3 mt-3 flex items-center gap-3">
-                <div className="w-10 h-10 shrink-0 rounded bg-chip flex items-center justify-center overflow-hidden">
-                  {logo && !logoFailed ? (
-                    <SmartImage
-                      url={logo}
-                      mode={imageProxyMode}
-                      customProxy={customImageProxy}
-                      alt=""
-                      className="w-full h-full object-contain"
-                      onExhausted={() => setLogoFailed(true)}
-                    />
-                  ) : (
-                    <span className="text-xs text-faint">{currentChannel.name.slice(0, 1)}</span>
-                  )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="live-dot shrink-0" />
-                    <h1 className="text-sm font-semibold text-content truncate">{currentChannel.name}</h1>
-                    {currentChannel.group && (
-                      <span className="tag bg-chip text-faint shrink-0 hidden sm:inline-flex">
-                        {currentChannel.group}
-                      </span>
+              <div className="bg-surface-raised border border-line rounded-lg p-3 mt-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="w-10 h-10 shrink-0 rounded bg-chip flex items-center justify-center overflow-hidden">
+                    {logo && !logoFailed ? (
+                      <SmartImage
+                        url={logo}
+                        mode={imageProxyMode}
+                        customProxy={customImageProxy}
+                        alt=""
+                        className="w-full h-full object-contain"
+                        onExhausted={() => setLogoFailed(true)}
+                      />
+                    ) : (
+                      <span className="text-xs text-faint">{currentChannel.name.slice(0, 1)}</span>
                     )}
                   </div>
-                  {/* 手机上不展示完整流地址：占宽且无信息价值，横屏/桌面再显示 */}
-                  <p className="text-xs text-faint truncate mt-0.5 hidden sm:block">{currentChannel.url}</p>
-                  {currentChannel.group && (
-                    <p className="text-xs text-faint truncate mt-0.5 sm:hidden">{currentChannel.group}</p>
-                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="live-dot shrink-0" />
+                      <h1 className="text-sm font-semibold text-content truncate">{currentChannel.name}</h1>
+                      {currentChannel.group && (
+                        <span className="tag bg-chip text-faint shrink-0">
+                          {currentChannel.group}
+                        </span>
+                      )}
+                    </div>
+                    {/* 手机上不展示完整流地址：占宽且无信息价值，横屏/桌面再显示 */}
+                    <p className="text-xs text-faint truncate mt-0.5 hidden sm:block">{currentChannel.url}</p>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center justify-between sm:justify-end gap-1 pt-2 border-t border-line/60 sm:pt-0 sm:border-0 shrink-0">
                   <AirPlayButton
                     state={airplayState}
                     onTrigger={() => airplayTriggerRef.current?.() ?? false}
