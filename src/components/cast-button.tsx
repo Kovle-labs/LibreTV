@@ -45,6 +45,29 @@ interface ActiveCast {
 }
 
 const MODE_STORAGE_KEY = 'libretv_cast_mode';
+const PAN_SOURCE_STORAGE_KEY = 'libretv_cast_pan_source';
+
+type PanCastSource = 'compat' | 'original';
+
+function loadPreferredPanSource(): PanCastSource {
+  if (typeof window === 'undefined') return 'original';
+  try {
+    const saved = window.localStorage.getItem(PAN_SOURCE_STORAGE_KEY);
+    if (saved === 'compat' || saved === 'original') return saved;
+  } catch {
+    /* 忽略 */
+  }
+  return 'original';
+}
+
+function savePreferredPanSource(source: PanCastSource): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PAN_SOURCE_STORAGE_KEY, source);
+  } catch {
+    /* 忽略 */
+  }
+}
 
 function loadPreferredMode(): CastPlayMode {
   if (typeof window === 'undefined') return 'direct';
@@ -130,6 +153,11 @@ export function CastButton({
   const [error, setError] = useState('');
   const [active, setActive] = useState<ActiveCast | null>(null);
   const [preferredMode, setPreferredMode] = useState<CastPlayMode>('direct');
+  const [panSource, setPanSource] = useState<PanCastSource>('original');
+  /** 是否具备「原画直投 vs 电视兼容(TS)」双模式切换条件（网盘个人账号同时有直链与云端会话） */
+  const hasPanDualSource = Boolean(disableRelay && panSessionToken && fallbackCastUrl);
+  /** 当前是否走原画直投（手机局域网中转）；否则走云端 HLS 转 MPEG-TS 兼容模式 */
+  const useDirectPan = Boolean(disableRelay && (!hasPanDualSource || panSource === 'original'));
 
   // 远程控制状态
   const [tvPosition, setTvPosition] = useState(0);
@@ -168,6 +196,7 @@ export function CastButton({
   useEffect(() => {
     setSupported(hasCastBridge());
     setPreferredMode(loadPreferredMode());
+    setPanSource(loadPreferredPanSource());
   }, []);
 
   // 卸载时：取消未完成的 prepare、递增序号让在途 play 完成后自动 stop、并停止已生效的投屏
@@ -190,7 +219,7 @@ export function CastButton({
       targetTitle: string,
       signal: AbortSignal
     ): Promise<CastPrepareResult> => {
-      if (disableRelay) {
+      if (useDirectPan) {
         const lowerName = (directFilename || targetUrl).toLowerCase();
         const panContentType = lowerName.endsWith('.mkv')
           ? 'video/x-matroska'
@@ -207,8 +236,9 @@ export function CastButton({
           expiresAt: Date.now() + 2 * 60 * 60 * 1000,
         };
       }
+      const upstreamUrl = disableRelay && fallbackCastUrl ? fallbackCastUrl : targetUrl;
       try {
-        return await prepareCast(targetUrl, targetTitle, signal, {
+        return await prepareCast(upstreamUrl, targetTitle, signal, {
           live: isLive,
           panSession: panSessionToken,
         });
@@ -219,14 +249,14 @@ export function CastButton({
           isLive &&
           err instanceof CastPrepareError &&
           (err.status === 400 || err.status === 403) &&
-          isPrivateLanUrl(targetUrl)
+          isPrivateLanUrl(upstreamUrl)
         ) {
-          return buildDirectCastTarget(targetUrl);
+          return buildDirectCastTarget(upstreamUrl);
         }
         throw err;
       }
     },
-    [disableRelay, directFilename, isLive, panSessionToken]
+    [useDirectPan, disableRelay, fallbackCastUrl, directFilename, isLive, panSessionToken]
   );
 
   /**
@@ -249,7 +279,7 @@ export function CastButton({
       usedFallback: boolean;
     }> => {
       const startOffset =
-        !isLive && !disableRelay && params.prepared.format === 'ts' && params.startSec >= 5
+        !isLive && !useDirectPan && params.prepared.format === 'ts' && params.startSec >= 5
           ? params.startSec
           : 0;
       const playUrl =
@@ -271,7 +301,7 @@ export function CastButton({
         const rejectedByBridge =
           err instanceof Error && /无效的投屏地址/.test(err.message);
         const fallbackUrl = fallbackCastUrl || url;
-        if (!rejectedByBridge || !disableRelay || !panSessionToken || !fallbackUrl) {
+        if (!rejectedByBridge || !useDirectPan || !panSessionToken || !fallbackUrl) {
           throw err;
         }
         const cloudPrepared = await prepareCast(fallbackUrl, params.targetTitle, params.signal, {
@@ -295,7 +325,7 @@ export function CastButton({
         return { prepared: cloudPrepared, result, startOffset: fallbackStart, usedFallback: true };
       }
     },
-    [disableRelay, fallbackCastUrl, isLive, panSessionToken, preferredMode, url]
+    [useDirectPan, fallbackCastUrl, isLive, panSessionToken, preferredMode, url]
   );
 
   // 换集 / 换台 / 换源：若正在投屏，自动把新一集/新频道无缝续投到同一台电视（无需用户重新搜设备）
@@ -342,7 +372,7 @@ export function CastButton({
       try {
         const prepared = await resolveCastTarget(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
-        const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
+        const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
         const nextMode: CastPlayMode = hasPanHeaders ? 'relay' : currentActive.mode;
         const played = await playWithPanFallback({
           deviceId: currentActive.deviceId,
@@ -379,7 +409,7 @@ export function CastButton({
         if (prepareAbortRef.current === abort) prepareAbortRef.current = null;
       }
     })();
-  }, [url, title, isLive, directHeaders, resolveCastTarget, playWithPanFallback, toast]);
+  }, [url, title, isLive, useDirectPan, directHeaders, resolveCastTarget, playWithPanFallback, toast]);
 
   // 投屏期间每 2.5 秒轮询电视状态（点播同时把进度同步回手机观看记录）
   useEffect(() => {
@@ -490,12 +520,17 @@ export function CastButton({
   };
 
   const handleSelectMode = (next: CastPlayMode) => {
-    if (disableRelay && next === 'relay') {
-      toast('网盘 4K 源已禁用云端中继，保护服务器带宽', 'info');
+    if (useDirectPan && next === 'direct') {
+      toast('原画直投需要手机中转补充夸克请求头', 'info');
       return;
     }
     setPreferredMode(next);
     savePreferredMode(next);
+  };
+
+  const handleSelectPanSource = (next: PanCastSource) => {
+    setPanSource(next);
+    savePreferredPanSource(next);
   };
 
   const handleCast = useCallback(
@@ -511,10 +546,10 @@ export function CastButton({
         const currentSec = isLive ? 0 : Math.max(0, Math.floor(getCurrentTimeRef.current?.() ?? 0));
         const durationSec = isLive ? 0 : Math.max(0, Math.floor(getDurationRef.current?.() ?? 0));
 
-        // 网盘 4K 源绝不经过云服务器 /api/cast 中继：
-        // 若携带 directHeaders（夸克/UC/115 原画直链），交由手机端局域网 LocalRelay 补 Header 推给电视（0 云流量）
-        const hasPanHeaders = Boolean(directHeaders && Object.keys(directHeaders).length > 0);
-        const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : disableRelay ? 'direct' : preferredMode;
+        // 原画直投模式携带夸克请求头由手机端 LocalRelay 局域网中继（0 云流量）；
+        // 兼容模式则通过云端转封装为电视通吃的 MPEG-TS 流
+        const hasPanHeaders = Boolean(useDirectPan && directHeaders && Object.keys(directHeaders).length > 0);
+        const effectiveMode: CastPlayMode = hasPanHeaders ? 'relay' : preferredMode;
         const prepared = await resolveCastTarget(url, title, abort.signal);
         if (seq !== playSeqRef.current) return;
 
@@ -571,7 +606,7 @@ export function CastButton({
         }
       }
     },
-    [url, title, isLive, preferredMode, disableRelay, directHeaders, resolveCastTarget, playWithPanFallback, toast]
+    [url, title, isLive, preferredMode, useDirectPan, directHeaders, resolveCastTarget, playWithPanFallback, toast]
   );
 
   const handleTogglePause = useCallback(async () => {
@@ -1018,36 +1053,71 @@ export function CastButton({
               </div>
             )}
 
-            {/* 传输模式分段选择器（默认电视直连） */}
-            <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2">
-              <span className="text-xs font-medium text-muted">传输模式</span>
-              <div className="flex items-center gap-1 rounded-lg bg-chip p-0.5 border border-line/60">
-                <button
-                  type="button"
-                  className={cn(
-                    'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
-                    preferredMode !== 'relay'
-                      ? 'bg-accent text-on-accent shadow-sm'
-                      : 'text-muted hover:text-content'
-                  )}
-                  onClick={() => handleSelectMode('direct')}
-                >
-                  电视直连
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
-                    preferredMode === 'relay'
-                      ? 'bg-accent text-on-accent shadow-sm'
-                      : 'text-muted hover:text-content'
-                  )}
-                  onClick={() => handleSelectMode('relay')}
-                >
-                  手机中转
-                </button>
+            {/* 网盘投屏流模式：兼容模式（MPEG-TS，所有电视通用）vs 原画直投（手机中转，0 云流量） */}
+            {hasPanDualSource && (
+              <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2">
+                <span className="text-xs font-medium text-muted">网盘流格式</span>
+                <div className="flex items-center gap-1 rounded-lg bg-chip p-0.5 border border-line/60">
+                  <button
+                    type="button"
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                      panSource === 'compat'
+                        ? 'bg-accent text-on-accent shadow-sm'
+                        : 'text-muted hover:text-content'
+                    )}
+                    onClick={() => handleSelectPanSource('compat')}
+                  >
+                    兼容模式
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                      panSource === 'original'
+                        ? 'bg-accent text-on-accent shadow-sm'
+                        : 'text-muted hover:text-content'
+                    )}
+                    onClick={() => handleSelectPanSource('original')}
+                  >
+                    原画直投
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* 传输模式分段选择器（默认电视直连） */}
+            {!useDirectPan && (
+              <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2">
+                <span className="text-xs font-medium text-muted">传输模式</span>
+                <div className="flex items-center gap-1 rounded-lg bg-chip p-0.5 border border-line/60">
+                  <button
+                    type="button"
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                      preferredMode !== 'relay'
+                        ? 'bg-accent text-on-accent shadow-sm'
+                        : 'text-muted hover:text-content'
+                    )}
+                    onClick={() => handleSelectMode('direct')}
+                  >
+                    电视直连
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(
+                      'rounded-md px-3 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
+                      preferredMode === 'relay'
+                        ? 'bg-accent text-on-accent shadow-sm'
+                        : 'text-muted hover:text-content'
+                    )}
+                    onClick={() => handleSelectMode('relay')}
+                  >
+                    手机中转
+                  </button>
+                </div>
+              </div>
+            )}
 
             {phase === 'loading' && devices.length === 0 && (
               <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
@@ -1118,10 +1188,11 @@ export function CastButton({
             )}
 
             <p className="pt-1 text-[11px] leading-relaxed text-faint">
-              默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。
-              {isLive
-                ? '投屏中切换频道会自动续投到同一台电视。'
-                : '投屏中切换剧集会自动续投到同一台电视。'}
+              {hasPanDualSource
+                ? '「兼容模式」按当前网页画质转为电视通用流（推荐康佳等电视，卡顿可先切 1080P）；「原画直投」由手机直连夸克中转（0 云流量，需电视支持 MKV）。'
+                : isLive
+                  ? '默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。投屏中切换频道会自动续投到同一台电视。'
+                  : '默认「电视直连」更流畅且手机可息屏；若旧电视不支持 HTTPS，切到「手机中转」即可。投屏中切换剧集会自动续投到同一台电视。'}
             </p>
           </div>
         )}

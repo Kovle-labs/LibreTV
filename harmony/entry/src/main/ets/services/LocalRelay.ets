@@ -27,8 +27,68 @@ interface RelayUpstreamHeaders {
   acceptRanges: string;
 }
 
+interface ParsedByteRange {
+  start: number;
+  end: number;
+  hasRange: boolean;
+}
+
+interface ProbedRangeMedia {
+  totalLength: number;
+  contentType: string;
+}
+
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 const MAX_PRE_RESPONSE_BYTES = 2 * 1024 * 1024;
+/** 网盘原画大文件分块 Range 拉取大小（2MB）：按电视消费速率逐块送出，实现真实背压防 32MB 溢出掐断 */
+const RANGE_CHUNK_BYTES = 2 * 1024 * 1024;
+
+function parseTotalLengthFromContentRange(cr: string): number {
+  const slash = cr.lastIndexOf('/');
+  if (slash < 0) {
+    return 0;
+  }
+  const tail = cr.slice(slash + 1).trim();
+  if (tail === '*' || tail.length === 0) {
+    return 0;
+  }
+  const total = parseInt(tail, 10);
+  return isNaN(total) || total <= 0 ? 0 : total;
+}
+
+function parseClientByteRange(rangeHeader: string, totalLength: number): ParsedByteRange {
+  const trimmed = rangeHeader.trim();
+  if (!trimmed.toLowerCase().startsWith('bytes=')) {
+    return { start: 0, end: totalLength - 1, hasRange: false };
+  }
+  const spec = trimmed.slice(6).split(',')[0].trim();
+  const dash = spec.indexOf('-');
+  if (dash < 0) {
+    return { start: 0, end: totalLength - 1, hasRange: false };
+  }
+  const left = spec.slice(0, dash).trim();
+  const right = spec.slice(dash + 1).trim();
+  if (left.length === 0 && right.length > 0) {
+    const suffix = parseInt(right, 10);
+    if (isNaN(suffix) || suffix <= 0) {
+      return { start: 0, end: totalLength - 1, hasRange: false };
+    }
+    const start = Math.max(0, totalLength - suffix);
+    return { start: start, end: totalLength - 1, hasRange: true };
+  }
+  const start = parseInt(left, 10);
+  if (isNaN(start) || start < 0 || start >= totalLength) {
+    return { start: 0, end: totalLength - 1, hasRange: false };
+  }
+  let end = totalLength - 1;
+  if (right.length > 0) {
+    const parsedEnd = parseInt(right, 10);
+    if (!isNaN(parsedEnd) && parsedEnd >= start) {
+      end = Math.min(totalLength - 1, parsedEnd);
+    }
+  }
+  return { start: start, end: end, hasRange: true };
+}
 
 function parseRelayRequest(text: string): RelayHttpRequest {
   const lines = text.split('\r\n');
@@ -90,6 +150,7 @@ export class LocalRelay {
   private targetUrl: string = '';
   private contentType: string = '';
   private customHeaders: Record<string, string> = {};
+  private probedMedia: ProbedRangeMedia | null = null;
   private connections: Map<number, socket.TCPSocketConnection> = new Map<number, socket.TCPSocketConnection>();
   private requests: Map<number, http.HttpRequest> = new Map<number, http.HttpRequest>();
 
@@ -105,6 +166,7 @@ export class LocalRelay {
     await this.stop();
     this.targetUrl = url;
     this.contentType = contentType;
+    this.probedMedia = null;
     this.customHeaders = {};
     if (headers !== undefined) {
       const keys = Object.keys(headers);
@@ -143,6 +205,7 @@ export class LocalRelay {
     this.port = 0;
     this.pathId = '';
     this.relayPath = '';
+    this.probedMedia = null;
     this.customHeaders = {};
     const reqs: http.HttpRequest[] = Array.from(this.requests.values());
     this.requests.clear();
@@ -295,6 +358,152 @@ export class LocalRelay {
       enqueue(head);
     };
 
+    const buildUpstreamHeaders = (range?: string): Record<string, string> => {
+      const headers: Record<string, string> = {};
+      const keys = Object.keys(this.customHeaders);
+      for (let i = 0; i < keys.length; i++) {
+        headers[keys[i]] = this.customHeaders[keys[i]];
+      }
+      if (range !== undefined && range.length > 0) {
+        headers['Range'] = range;
+      }
+      return headers;
+    };
+
+    const sendDirect = (data: string | ArrayBuffer): Promise<boolean> => {
+      if (closed || closing) {
+        return Promise.resolve(false);
+      }
+      return conn.send({ data: data }).then((): boolean => {
+        return !closed && !closing;
+      }).catch((): boolean => {
+        cleanup();
+        return false;
+      });
+    };
+
+    const probeRangeMedia = async (): Promise<ProbedRangeMedia | null> => {
+      if (this.probedMedia !== null) {
+        return this.probedMedia;
+      }
+      const req = http.createHttp();
+      activeRequest = req;
+      this.requests.set(conn.clientId, req);
+      try {
+        const res = await req.request(this.targetUrl, {
+          method: http.RequestMethod.GET,
+          header: buildUpstreamHeaders('bytes=0-0'),
+          expectDataType: http.HttpDataType.ARRAY_BUFFER,
+          connectTimeout: 10000,
+          readTimeout: 10000,
+          usingCache: false,
+        });
+        const code: number = res.responseCode;
+        if (code !== 206 && code !== 200) {
+          return null;
+        }
+        const resHeaders = toHeaderRecord(res.header);
+        const cr = readHeader(resHeaders, 'content-range');
+        const cl = readHeader(resHeaders, 'content-length');
+        const ct = readHeader(resHeaders, 'content-type');
+        let total = parseTotalLengthFromContentRange(cr);
+        if (total <= 0 && code === 200 && cl.length > 0) {
+          const parsedCl = parseInt(cl, 10);
+          if (!isNaN(parsedCl) && parsedCl > 0) {
+            total = parsedCl;
+          }
+        }
+        if (total <= 0) {
+          return null;
+        }
+        const info: ProbedRangeMedia = {
+          totalLength: total,
+          contentType: ct.length > 0 && !ct.toLowerCase().startsWith('text/') ? ct : this.contentType,
+        };
+        this.probedMedia = info;
+        return info;
+      } catch (e) {
+        return null;
+      } finally {
+        destroyRequest();
+      }
+    };
+
+    /**
+     * 网盘原画大文件按 2MB Range 分块拉取并逐块送给电视：
+     * - 每次等待 conn.send 写完再拉下一块，具备真实 TCP 背压，彻底避免 4K 全速下载打爆 32MB 内存上限；
+     * - 完美支持电视任意 Range 拖动进度，且 http.request 自动跟随完 302 重定向后再返回最终响应头。
+     */
+    const streamByRangeChunks = async (rangeHeader: string): Promise<boolean> => {
+      const media = await probeRangeMedia();
+      if (closed || closing) {
+        return true;
+      }
+      if (media === null) {
+        return false;
+      }
+      const parsedRange = parseClientByteRange(rangeHeader, media.totalLength);
+      const totalSend = parsedRange.end - parsedRange.start + 1;
+      const status = parsedRange.hasRange ? '206 Partial Content' : '200 OK';
+      let head = 'HTTP/1.1 ' + status + '\r\n' +
+        'Content-Type: ' + media.contentType + '\r\n' +
+        'Content-Length: ' + totalSend.toString() + '\r\n' +
+        'Accept-Ranges: bytes\r\n';
+      if (parsedRange.hasRange) {
+        head += 'Content-Range: bytes ' + parsedRange.start.toString() + '-' +
+          parsedRange.end.toString() + '/' + media.totalLength.toString() + '\r\n';
+      }
+      head += 'transferMode.dlna.org: Streaming\r\n' +
+        'Connection: close\r\n' +
+        'Cache-Control: no-store\r\n\r\n';
+      const headOk = await sendDirect(head);
+      if (!headOk) {
+        return true;
+      }
+
+      let offset = parsedRange.start;
+      while (offset <= parsedRange.end && !closed && !closing) {
+        const chunkEnd = Math.min(parsedRange.end, offset + RANGE_CHUNK_BYTES - 1);
+        const rangeValue = 'bytes=' + offset.toString() + '-' + chunkEnd.toString();
+        const req = http.createHttp();
+        activeRequest = req;
+        this.requests.set(conn.clientId, req);
+        let chunkBuf: ArrayBuffer | null = null;
+        try {
+          const res = await req.request(this.targetUrl, {
+            method: http.RequestMethod.GET,
+            header: buildUpstreamHeaders(rangeValue),
+            expectDataType: http.HttpDataType.ARRAY_BUFFER,
+            connectTimeout: 10000,
+            readTimeout: 30000,
+            usingCache: false,
+          });
+          const code: number = res.responseCode;
+          if ((code === 206 || code === 200) && res.result instanceof ArrayBuffer) {
+            chunkBuf = res.result as ArrayBuffer;
+          } else {
+            hilog.warn(0x0000, 'LibreTV', 'Relay range chunk failed code=%{public}d range=%{public}s', code, rangeValue);
+            break;
+          }
+        } catch (err) {
+          hilog.warn(0x0000, 'LibreTV', 'Relay range chunk error: %{public}s', String(err));
+          break;
+        } finally {
+          destroyRequest();
+        }
+        if (chunkBuf === null || chunkBuf.byteLength === 0) {
+          break;
+        }
+        const ok = await sendDirect(chunkBuf);
+        if (!ok) {
+          return true;
+        }
+        offset += chunkBuf.byteLength;
+      }
+      closeConnection();
+      return true;
+    };
+
     const startStreaming = (range: string): void => {
       const request = http.createHttp();
       activeRequest = request;
@@ -343,14 +552,20 @@ export class LocalRelay {
 
       // 注意：HarmonyOS 的 requestInStream() Promise 只在整条流传输完成后才 resolve，
       // 不能等它 resolve 再向电视写响应头（否则长视频永远写不出响应头，缓冲满即断流）。
-      // 因此在 headersReceive 收到上游响应头后立即判断是否为媒体流并开始边拉边转。
+      // 因此在 headersReceive 收到上游最终响应头后立即判断是否为媒体流并开始边拉边转；
+      // 3xx 重定向的中间响应头必须跳过，避免把 302 的 text/html 误判为错误。
       request.on('headersReceive', (obj: Object) => {
         if (closed || closing || headersReceived) {
           return;
         }
-        headersReceived = true;
         const headers = toHeaderRecord(obj);
         const statusHeader = readHeader(headers, ':status');
+        const statusNum = statusHeader.length > 0 ? parseInt(statusHeader, 10) : 0;
+        const locationHeader = readHeader(headers, 'location');
+        if ((statusNum >= 300 && statusNum < 400) || (statusNum === 0 && locationHeader.length > 0)) {
+          return;
+        }
+        headersReceived = true;
         const ct = readHeader(headers, 'content-type');
         upstream = {
           contentType: ct,
@@ -358,7 +573,6 @@ export class LocalRelay {
           contentLength: readHeader(headers, 'content-length'),
           acceptRanges: readHeader(headers, 'accept-ranges'),
         };
-        const statusNum = statusHeader.length > 0 ? parseInt(statusHeader, 10) : 0;
         if ((statusNum >= 400) || isLikelyErrorContentType(ct)) {
           hilog.warn(
             0x0000,
@@ -539,6 +753,20 @@ export class LocalRelay {
           if (!closed && !closing) {
             writeHead('502 Bad Gateway', 'text/plain', '', '', '');
             closeConnection();
+          }
+        });
+        return;
+      }
+      // 携带自定义请求头的网盘原画直链优先走 2MB 分块 Range 拉取（真实背压，防全速下载打爆缓冲）；
+      // 无总长度或非 Range 源再回退 requestInStream 流式转发
+      if (Object.keys(this.customHeaders).length > 0 && this.contentType !== 'video/mpeg') {
+        streamByRangeChunks(req.range).then((handled: boolean): void => {
+          if (!handled && !closed && !closing) {
+            startStreaming(req.range);
+          }
+        }).catch((): void => {
+          if (!closed && !closing) {
+            startStreaming(req.range);
           }
         });
         return;
