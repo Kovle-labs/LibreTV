@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 import { Spinner } from './states';
+import { cn } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
@@ -92,6 +93,8 @@ export function LivePlayer({
   const [retryNonce, setRetryNonce] = useState(0);
   // 起播前的品牌占位图（与点播 player-shell 共用 /player-poster.png），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
+  // 网页全屏时抬高层级盖过顶栏；普通态用 isolate z-0 锁住 ArtPlayer 内部 z-index(60~120)，防止穿透 Drawer
+  const [webFullscreen, setWebFullscreen] = useState(false);
   // 换台 OSD：切台后短暂显示频道名（键盘换台/控制条换台时的视觉反馈，全屏内同样可见）
   const [osdTitle, setOsdTitle] = useState('');
   const osdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -427,6 +430,9 @@ export function LivePlayer({
     art.on('airplay', () => {
       switchToNativeForAirPlay(art.video);
     });
+    art.on('fullscreenWeb', (state: boolean) => {
+      setWebFullscreen(Boolean(state));
+    });
     onAirPlayTriggerReadyRef.current?.(() => {
       const video = artRef.current?.video as HTMLVideoElement | undefined;
       if (!video) return false;
@@ -474,6 +480,7 @@ export function LivePlayer({
       clearTimeout(startTimer);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       cleanupEngines();
+      setWebFullscreen(false);
       unsubscribeAirPlay();
       airplayWirelessRef.current = false;
       onAirPlayTriggerReadyRef.current?.(null);
@@ -527,7 +534,7 @@ export function LivePlayer({
   }, [paused]);
 
   return (
-    <div className="relative w-full h-full">
+    <div className={cn('relative w-full h-full', webFullscreen ? 'z-[60]' : 'isolate z-0')}>
       <div ref={containerRef} className="w-full h-full" />
       {/* 起播前的品牌占位图 */}
       {showPoster && !error && (

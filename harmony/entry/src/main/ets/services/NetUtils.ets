@@ -49,6 +49,11 @@ export function errorMessage(err: Object): string {
   return '未知错误';
 }
 
+export interface WifiNetworkInfo {
+  net: connection.NetHandle | null;
+  ip: string;
+}
+
 export async function httpGetText(url: string, timeoutMs: number = 5000): Promise<string> {
   const request = http.createHttp();
   try {
@@ -58,6 +63,7 @@ export async function httpGetText(url: string, timeoutMs: number = 5000): Promis
       connectTimeout: timeoutMs,
       readTimeout: timeoutMs,
       usingCache: false,
+      usingProxy: false,
     });
     const code: number = response.responseCode;
     if (code < 200 || code >= 300) {
@@ -93,10 +99,10 @@ async function getIpv4FromNet(net: connection.NetHandle): Promise<string> {
 }
 
 /**
- * 获取手机局域网 IPv4：优先筛选 Wi-Fi 网络（避免 VPN tun 网卡或移动数据网卡），
- * 没有 Wi-Fi 时再回退默认网络。
+ * 获取手机 Wi-Fi 网络句柄与局域网 IPv4：
+ * 优先筛选 Wi-Fi 网络（避免 VPN tun 网卡或移动数据网卡），没有 Wi-Fi 时再回退默认网络。
  */
-export async function getLocalIpv4(): Promise<string> {
+export async function getWifiNetworkInfo(): Promise<WifiNetworkInfo> {
   try {
     const nets = await connection.getAllNets();
     for (let i = 0; i < nets.length; i++) {
@@ -114,7 +120,7 @@ export async function getLocalIpv4(): Promise<string> {
       }
       const ip = await getIpv4FromNet(net);
       if (ip.length > 0) {
-        return ip;
+        return { net: net, ip: ip };
       }
     }
   } catch (e) {
@@ -123,10 +129,20 @@ export async function getLocalIpv4(): Promise<string> {
   try {
     const net = await connection.getDefaultNet();
     if (net && net.netId !== 0) {
-      return await getIpv4FromNet(net);
+      const ip = await getIpv4FromNet(net);
+      return { net: net, ip: ip };
     }
   } catch (e) {
     // 忽略
   }
-  return '';
+  return { net: null, ip: '' };
+}
+
+/**
+ * 获取手机局域网 IPv4：优先筛选 Wi-Fi 网络（避免 VPN tun 网卡或移动数据网卡），
+ * 没有 Wi-Fi 时再回退默认网络。
+ */
+export async function getLocalIpv4(): Promise<string> {
+  const info = await getWifiNetworkInfo();
+  return info.ip;
 }

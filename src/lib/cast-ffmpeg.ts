@@ -69,8 +69,9 @@ export function buildFfmpegRemuxArgs(
     '-nostdin',
   ];
   if (!live) {
-    // 点播：先突发输出 12 秒填满电视解码缓冲避免起播/网络抖动卡顿，随后按 1x 实时速率限流避免中转内存膨胀
-    args.push('-readrate', '1', '-readrate_initial_burst', '12');
+    // 点播：先突发输出 25 秒填满电视解码缓冲，随后按最高 2.5x 速率供给（配合 TCP 背压），
+    // 既避免无上限拉爆上游/中转内存，又保证公网抖动后电视能快速回血不至于卡在 1x 反复缓冲
+    args.push('-readrate', '2.5', '-readrate_initial_burst', '25');
   }
   args.push(
     // 纵深防御：即使清单里混入未重写的 URL，也禁止 ffmpeg 走 file/https 等协议

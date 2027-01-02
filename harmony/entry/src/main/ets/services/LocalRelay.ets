@@ -1,6 +1,7 @@
 import { http, socket } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { sleep } from './NetUtils';
 
 /**
  * 手机本地 HTTP 中转：
@@ -44,6 +45,12 @@ const MAX_PENDING_BYTES = 32 * 1024 * 1024;
 const MAX_PRE_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** 网盘原画大文件分块 Range 拉取大小（2MB）：按电视消费速率逐块送出，实现真实背压防 32MB 溢出掐断 */
 const RANGE_CHUNK_BYTES = 2 * 1024 * 1024;
+/** 单次 TCP send 分片大小（256KB）：避免单次写入几 MB 触发鸿蒙 NetStack/IPC 发送上限导致断流 */
+const TCP_SEND_SLICE_BYTES = 256 * 1024;
+/** HLS 分片最大允许体积（50MB）：突破鸿蒙 http.request 默认 5MB maxLimit，防止 4K/2K 大分片 502 断连 */
+const HLS_MAX_LIMIT_BYTES = 50 * 1024 * 1024;
+/** Range 单块最大允许体积（8MB） */
+const RANGE_MAX_LIMIT_BYTES = 8 * 1024 * 1024;
 
 function parseTotalLengthFromContentRange(cr: string): number {
   const slash = cr.lastIndexOf('/');
@@ -493,10 +500,32 @@ export class LocalRelay {
       }
       return conn.send({ data: data }).then((): boolean => {
         return !closed && !closing;
-      }).catch((): boolean => {
+      }).catch((err: Object): boolean => {
+        hilog.warn(0x0000, 'LibreTV', 'Relay conn.send failed: %{public}s', String(err));
         cleanup();
         return false;
       });
+    };
+
+    const sendBufferChunked = async (buf: ArrayBuffer): Promise<boolean> => {
+      const total = buf.byteLength;
+      if (total === 0) {
+        return !closed && !closing;
+      }
+      if (total <= TCP_SEND_SLICE_BYTES) {
+        return await sendDirect(buf);
+      }
+      let sent = 0;
+      while (sent < total && !closed && !closing) {
+        const end = Math.min(total, sent + TCP_SEND_SLICE_BYTES);
+        const slice = buf.slice(sent, end);
+        const ok = await sendDirect(slice);
+        if (!ok) {
+          return false;
+        }
+        sent = end;
+      }
+      return !closed && !closing;
     };
 
     const probeRangeMedia = async (): Promise<ProbedRangeMedia | null> => {
@@ -582,36 +611,57 @@ export class LocalRelay {
       while (offset <= parsedRange.end && !closed && !closing) {
         const chunkEnd = Math.min(parsedRange.end, offset + RANGE_CHUNK_BYTES - 1);
         const rangeValue = 'bytes=' + offset.toString() + '-' + chunkEnd.toString();
-        const req = http.createHttp();
-        activeRequest = req;
-        this.requests.set(conn.clientId, req);
         let chunkBuf: ArrayBuffer | null = null;
-        try {
-          const res = await req.request(this.targetUrl, {
-            method: http.RequestMethod.GET,
-            header: buildUpstreamHeaders(rangeValue),
-            expectDataType: http.HttpDataType.ARRAY_BUFFER,
-            connectTimeout: 10000,
-            readTimeout: 30000,
-            usingCache: false,
-          });
-          const code: number = res.responseCode;
-          if ((code === 206 || code === 200) && res.result instanceof ArrayBuffer) {
-            chunkBuf = res.result as ArrayBuffer;
-          } else {
-            hilog.warn(0x0000, 'LibreTV', 'Relay range chunk failed code=%{public}d range=%{public}s', code, rangeValue);
+        for (let attempt = 0; attempt < 3 && !closed && !closing; attempt++) {
+          const req = http.createHttp();
+          activeRequest = req;
+          this.requests.set(conn.clientId, req);
+          let retryable = false;
+          try {
+            const res = await req.request(this.targetUrl, {
+              method: http.RequestMethod.GET,
+              header: buildUpstreamHeaders(rangeValue),
+              expectDataType: http.HttpDataType.ARRAY_BUFFER,
+              maxLimit: RANGE_MAX_LIMIT_BYTES,
+              connectTimeout: 10000,
+              readTimeout: 30000,
+              usingCache: false,
+            });
+            const code: number = res.responseCode;
+            if ((code === 206 || code === 200) && res.result instanceof ArrayBuffer) {
+              chunkBuf = res.result as ArrayBuffer;
+              break;
+            }
+            hilog.warn(
+              0x0000,
+              'LibreTV',
+              'Relay range chunk failed code=%{public}d attempt=%{public}d range=%{public}s',
+              code,
+              attempt + 1,
+              rangeValue
+            );
+            retryable = code >= 500 || code === 429;
+          } catch (err) {
+            hilog.warn(
+              0x0000,
+              'LibreTV',
+              'Relay range chunk error attempt=%{public}d: %{public}s',
+              attempt + 1,
+              String(err)
+            );
+            retryable = true;
+          } finally {
+            destroyRequest();
+          }
+          if (!retryable || attempt >= 2) {
             break;
           }
-        } catch (err) {
-          hilog.warn(0x0000, 'LibreTV', 'Relay range chunk error: %{public}s', String(err));
-          break;
-        } finally {
-          destroyRequest();
+          await sleep(attempt === 0 ? 300 : 700);
         }
         if (chunkBuf === null || chunkBuf.byteLength === 0) {
           break;
         }
-        const ok = await sendDirect(chunkBuf);
+        const ok = await sendBufferChunked(chunkBuf);
         if (!ok) {
           return true;
         }
@@ -865,28 +915,58 @@ export class LocalRelay {
         return;
       }
 
-      const httpReq = http.createHttp();
-      activeRequest = httpReq;
-      this.requests.set(conn.clientId, httpReq);
+      let lastCode = 502;
+      let res: http.HttpResponse | null = null;
+      for (let attempt = 0; attempt < 3 && !closed && !closing; attempt++) {
+        const httpReq = http.createHttp();
+        activeRequest = httpReq;
+        this.requests.set(conn.clientId, httpReq);
+        let retryable = false;
+        try {
+          const candidateRes = await httpReq.request(target, {
+            method: req.method === 'HEAD' ? http.RequestMethod.HEAD : http.RequestMethod.GET,
+            header: buildUpstreamHeaders(req.range),
+            expectDataType: http.HttpDataType.ARRAY_BUFFER,
+            maxLimit: HLS_MAX_LIMIT_BYTES,
+            connectTimeout: 10000,
+            readTimeout: 25000,
+            usingCache: false,
+          });
+          if (closed || closing) {
+            return;
+          }
+          const code: number = candidateRes.responseCode;
+          if (code >= 200 && code < 400) {
+            res = candidateRes;
+            break;
+          }
+          lastCode = code;
+          hilog.warn(0x0000, 'LibreTV', 'Relay HLS upstream code=%{public}d attempt=%{public}d', code, attempt + 1);
+          retryable = code >= 500 || code === 429;
+        } catch (err) {
+          hilog.warn(0x0000, 'LibreTV', 'Relay HLS proxy error attempt=%{public}d: %{public}s', attempt + 1, String(err));
+          lastCode = 502;
+          retryable = true;
+        } finally {
+          destroyRequest();
+        }
+        if (!retryable || attempt >= 2) {
+          break;
+        }
+        await sleep(attempt === 0 ? 300 : 700);
+      }
+
+      if (closed || closing) {
+        return;
+      }
+      if (res === null) {
+        sendErrorResponse(lastCode);
+        closeConnection();
+        return;
+      }
+
       try {
-        const res = await httpReq.request(target, {
-          method: req.method === 'HEAD' ? http.RequestMethod.HEAD : http.RequestMethod.GET,
-          header: buildUpstreamHeaders(req.range),
-          expectDataType: http.HttpDataType.ARRAY_BUFFER,
-          connectTimeout: 10000,
-          readTimeout: 25000,
-          usingCache: false,
-        });
-        if (closed || closing) {
-          return;
-        }
         const code: number = res.responseCode;
-        if (code < 200 || code >= 400) {
-          hilog.warn(0x0000, 'LibreTV', 'Relay HLS upstream code=%{public}d', code);
-          sendErrorResponse(code);
-          closeConnection();
-          return;
-        }
         const resHeaders = toHeaderRecord(res.header);
         const ct = readHeader(resHeaders, 'content-type');
         const cr = readHeader(resHeaders, 'content-range');
@@ -931,7 +1011,7 @@ export class LocalRelay {
             'Cache-Control: no-store\r\n\r\n';
           const ok = await sendDirect(head);
           if (ok) {
-            await sendDirect(bodyBuf);
+            await sendBufferChunked(bodyBuf);
           }
           closeConnection();
           return;
@@ -952,17 +1032,15 @@ export class LocalRelay {
           'Cache-Control: no-store\r\n\r\n';
         const ok = await sendDirect(head);
         if (ok && rawBuf.byteLength > 0) {
-          await sendDirect(rawBuf);
+          await sendBufferChunked(rawBuf);
         }
         closeConnection();
       } catch (err) {
-        hilog.warn(0x0000, 'LibreTV', 'Relay HLS proxy error: %{public}s', String(err));
+        hilog.warn(0x0000, 'LibreTV', 'Relay HLS send error: %{public}s', String(err));
         if (!closed && !closing) {
           sendErrorResponse(502);
           closeConnection();
         }
-      } finally {
-        destroyRequest();
       }
     };
 

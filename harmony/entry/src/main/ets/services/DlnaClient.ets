@@ -35,6 +35,7 @@ async function soapRequest(
       connectTimeout: 5000,
       readTimeout: 8000,
       usingCache: false,
+      usingProxy: false,
     });
     const code: number = response.responseCode;
     if (code < 200 || code >= 300) {
