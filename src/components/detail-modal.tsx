@@ -160,11 +160,10 @@ export function DetailModal({
 
     if (activeItem.pan) {
       const cookie = store.panAccounts[activeItem.pan.provider]?.cookie || '';
-      const hasShared = Boolean(store.panSharedStatus[activeItem.pan.provider]?.configured);
-      if (!cookie && !hasShared) {
+      if (!cookie) {
         setLoading(false);
         setDetail(null);
-        setError('请先在「设置 → 源管理 → 网盘源 (4K)」中扫码登录或填写夸克网盘 Cookie');
+        setError('请先在「设置 → 源管理 → 网盘源 (4K)」中登录自己的夸克网盘账号');
         return;
       }
       api

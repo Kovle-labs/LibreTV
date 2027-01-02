@@ -1,4 +1,4 @@
-import type { PanEpisodeFile, PanStreamResult, PanVerifyResult } from '../types';
+import type { PanEpisodeFile, PanHlsVariant, PanStreamResult, PanVerifyResult } from '../types';
 import { filterAdVideos, isVideoFilename, sortPanEpisodes, type PanDriver } from './driver';
 
 const QUARK_DRIVE_API = 'https://drive-pc.quark.cn/1/clouddrive';
@@ -173,7 +173,28 @@ async function cleanupOverflowFiles(
   });
 }
 
-async function fetchHlsUrl(cookie: string, fid: string): Promise<string | undefined> {
+const RESOLUTION_RANK: Record<string, number> = {
+  '4k': 60,
+  '2k': 50,
+  super: 40,
+  high: 30,
+  low: 20,
+  normal: 10,
+};
+
+function formatResolutionLabel(resolution?: string, height?: number): string {
+  const res = (resolution || '').toLowerCase();
+  if ((height && height >= 2160) || res === '4k') return '4K';
+  if ((height && height >= 1440) || res === '2k') return '2K';
+  if ((height && height >= 1080) || res === 'super') return '1080P';
+  if ((height && height >= 720) || res === 'high') return '720P';
+  if ((height && height >= 480) || res === 'low') return '480P';
+  if (height && height > 0) return `${height}P`;
+  if (res === 'normal') return '流畅';
+  return res ? res.toUpperCase() : '默认';
+}
+
+async function fetchHlsVariants(cookie: string, fid: string): Promise<PanHlsVariant[]> {
   try {
     const data = await quarkRequest<{
       video_list?: Array<{
@@ -189,13 +210,35 @@ async function fetchHlsUrl(cookie: string, fid: string): Promise<string | undefi
       },
       timeoutMs: 8_000,
     });
-    const list = (data.video_list || []).filter((v) => v.video_info?.url);
-    if (list.length === 0) return undefined;
-    // 按清晰度从高到低选
-    list.sort((a, b) => (b.video_info?.height || 0) - (a.video_info?.height || 0));
-    return list[0].video_info?.url;
+    const raw = (data.video_list || []).filter((v) => Boolean(v.video_info?.url));
+    if (raw.length === 0) return [];
+    // 按分辨率高度与清晰度权重从高到低排序，并按 url/label 去重
+    raw.sort((a, b) => {
+      const hDiff = (b.video_info?.height || 0) - (a.video_info?.height || 0);
+      if (hDiff !== 0) return hDiff;
+      return (
+        (RESOLUTION_RANK[(b.resolution || '').toLowerCase()] || 0) -
+        (RESOLUTION_RANK[(a.resolution || '').toLowerCase()] || 0)
+      );
+    });
+    const variants: PanHlsVariant[] = [];
+    const seenUrls = new Set<string>();
+    const seenLabels = new Set<string>();
+    for (const item of raw) {
+      const url = item.video_info?.url?.trim();
+      if (!url || seenUrls.has(url)) continue;
+      const height = item.video_info?.height;
+      const width = item.video_info?.width;
+      const resolution = (item.resolution || '').toLowerCase() || (height ? `${height}p` : 'default');
+      const label = formatResolutionLabel(resolution, height);
+      if (seenLabels.has(label)) continue;
+      seenUrls.add(url);
+      seenLabels.add(label);
+      variants.push({ resolution, label, width, height, url });
+    }
+    return variants;
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -355,8 +398,8 @@ export const quarkDriver: PanDriver = {
       }
     }
 
-    // 2. 并行获取原画直链与在线 HLS 转码流
-    const [dlData, hlsUrl] = await Promise.all([
+    // 2. 并行获取原画直链与全部可用在线 HLS 清晰度
+    const [dlData, hlsVariants] = await Promise.all([
       quarkRequest<Array<{ download_url?: string }>>(
         `${QUARK_DRIVE_API}/file/download?pr=ucpro&fr=pc`,
         cleaned,
@@ -365,8 +408,9 @@ export const quarkDriver: PanDriver = {
           body: { fids: [savedFid] },
         }
       ),
-      fetchHlsUrl(cleaned, savedFid),
+      fetchHlsVariants(cleaned, savedFid),
     ]);
+    const hlsUrl = hlsVariants[0]?.url;
 
     const directUrl = dlData?.[0]?.download_url;
     if (!directUrl) {
@@ -383,6 +427,7 @@ export const quarkDriver: PanDriver = {
       filename: file.filename,
       directUrl,
       hlsUrl,
+      ...(hlsVariants.length > 0 ? { hlsVariants } : {}),
       headers: {
         'User-Agent': QUARK_USER_AGENT,
         Cookie: cleaned,

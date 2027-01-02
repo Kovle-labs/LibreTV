@@ -1206,11 +1206,27 @@ export function PlayerShell({
     renderSkipMarks();
   }, [skipMark]);
 
-  // —— 换集：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
+  // —— 换集 / 同集切清晰度：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
   const firstUrlRef = useRef(true);
+  const lastEpisodeKeyRef = useRef(episodeKey);
   useEffect(() => {
     // 挂载时的首次由创建 effect 的 customType 触发，跳过避免重复加载
-    if (firstUrlRef.current) { firstUrlRef.current = false; return; }
+    if (firstUrlRef.current) {
+      firstUrlRef.current = false;
+      lastEpisodeKeyRef.current = episodeKey;
+      return;
+    }
+    const sameEpisode = Boolean(episodeKey && lastEpisodeKeyRef.current === episodeKey);
+    lastEpisodeKeyRef.current = episodeKey;
+    if (sameEpisode && artRef.current) {
+      // 同集切清晰度：保留当前播放头秒数无缝续播
+      const current = artRef.current.currentTime;
+      if (typeof current === 'number' && Number.isFinite(current) && current > 0) {
+        propsRef.current.onTimeUpdate?.(current, artRef.current.duration);
+        loadEpisode(url, current);
+        return;
+      }
+    }
     loadEpisode(url);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);

@@ -86,8 +86,15 @@ function WatchContent() {
   const isPanMode = Boolean(panProvider && panShare);
   const panAccount = panProvider ? store.panAccounts[panProvider] : undefined;
   const panCookie = panAccount?.cookie || '';
-  const hasPanShared = Boolean(panProvider && store.panSharedStatus[panProvider]?.configured);
-  const hasPanAuth = Boolean(panCookie || hasPanShared);
+  const hasPanAuth = Boolean(panCookie);
+  const [preferredPanQuality, setPreferredPanQuality] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem('libretv_pan_quality') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
@@ -201,18 +208,42 @@ function WatchContent() {
   });
 
   const panStream = panPlayQuery.data;
+  const panVariants = useMemo(() => panStream?.hlsVariants ?? [], [panStream]);
+  const activePanVariant = useMemo(() => {
+    if (panVariants.length === 0) return undefined;
+    if (preferredPanQuality) {
+      const matched = panVariants.find((v) => v.label === preferredPanQuality);
+      if (matched) return matched;
+    }
+    return panVariants[0];
+  }, [panVariants, preferredPanQuality]);
 
-  // 当前播放地址：网盘模式在开启 Web 代理时走带会话 Cookie 的 /api/pan/stream；关闭时仅外部播放器（0 云流量）
+  const handleSelectPanQuality = useCallback(
+    (label: string) => {
+      setPreferredPanQuality(label);
+      try {
+        window.localStorage.setItem('libretv_pan_quality', label);
+      } catch {
+        /* 忽略 */
+      }
+      toast(`已切换清晰度为 ${label}`, 'info');
+    },
+    [toast]
+  );
+
+  // 当前播放地址：网盘模式在开启 Web 代理时走当前选中清晰度的 /api/pan/stream；关闭时仅外部播放器（0 云流量）
   const currentUrl = useMemo(() => {
     if (isPanMode) {
-      return panAccount?.webProxyEnabled !== false ? panStream?.proxyHlsUrl || '' : '';
+      return panAccount?.webProxyEnabled !== false
+        ? activePanVariant?.proxyUrl || panStream?.proxyHlsUrl || ''
+        : '';
     }
     if (episodes.length > 0) {
       const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
       return episodes[idx] || directUrl;
     }
     return directUrl;
-  }, [isPanMode, panAccount?.webProxyEnabled, panStream, episodes, indexParam, directUrl]);
+  }, [isPanMode, panAccount?.webProxyEnabled, activePanVariant, panStream, episodes, indexParam, directUrl]);
 
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
@@ -442,7 +473,7 @@ function WatchContent() {
                 isPanMode
                   ? panStream?.headers?.Cookie && panStream.directUrl
                     ? panStream.directUrl
-                    : panStream?.hlsUrl || panStream?.directUrl || ''
+                    : activePanVariant?.url || panStream?.hlsUrl || panStream?.directUrl || ''
                   : currentUrl
               }
               title={videoTitle}
@@ -453,7 +484,9 @@ function WatchContent() {
                   : undefined
               }
               directFilename={isPanMode ? panStream?.filename : undefined}
-              fallbackCastUrl={isPanMode ? panStream?.hlsUrl || panStream?.directUrl : undefined}
+              fallbackCastUrl={
+                isPanMode ? activePanVariant?.url || panStream?.hlsUrl || panStream?.directUrl : undefined
+              }
               panSessionToken={isPanMode ? panStream?.castSessionToken : undefined}
               getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
               getDuration={() => playerApiRef.current?.getDuration() ?? 0}
@@ -536,7 +569,7 @@ function WatchContent() {
                       {isPanMode && <p className="text-xs text-faint">正在转存并换取夸克 4K 播放流…</p>}
                     </div>
                   ) : isPanMode && !hasPanAuth ? (
-                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」扫码登录或填写夸克网盘 Cookie</p>
+                    <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」登录自己的夸克网盘账号</p>
                   ) : isPanMode && panStream ? (
                     <div className="space-y-3 max-w-md">
                       <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链</p>
@@ -588,45 +621,70 @@ function WatchContent() {
             </div>
 
             {isPanMode && panStream && (
-              <div className="mt-3 rounded-lg border border-line bg-surface-raised px-3 py-2.5 flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between text-xs overflow-hidden">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="shrink-0 whitespace-nowrap rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    夸克 4K
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-muted" title={panStream.filename}>
-                    {panStream.filename}
-                  </span>
+              <div className="mt-3 rounded-lg border border-line bg-surface-raised px-3 py-2.5 flex flex-col gap-2.5 text-xs overflow-hidden">
+                <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="shrink-0 whitespace-nowrap rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      夸克 {activePanVariant?.label || '4K'}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-muted" title={panStream.filename}>
+                      {panStream.filename}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0 xl:shrink-0">
+                    <a
+                      href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`}
+                      className="btn-ghost btn-sm text-xs"
+                    >
+                      IINA
+                    </a>
+                    <a
+                      href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`}
+                      className="btn-ghost btn-sm text-xs"
+                    >
+                      Infuse
+                    </a>
+                    <a href={`potplayer://${panStream.directUrl}`} className="btn-ghost btn-sm text-xs">
+                      PotPlayer
+                    </a>
+                    <button type="button" className="btn-ghost btn-sm text-xs" onClick={downloadPanM3u}>
+                      导出 .m3u
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm text-xs"
+                      onClick={async () => {
+                        const ok = await copyToClipboard(panStream.directUrl);
+                        toast(ok ? '原画直链已复制' : '复制失败', ok ? 'success' : 'error');
+                      }}
+                    >
+                      复制原画直链
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 min-w-0 xl:shrink-0">
-                  <a
-                    href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`}
-                    className="btn-ghost btn-sm text-xs"
-                  >
-                    IINA
-                  </a>
-                  <a
-                    href={`infuse://x-callback-url/play?url=${encodeURIComponent(panStream.directUrl)}`}
-                    className="btn-ghost btn-sm text-xs"
-                  >
-                    Infuse
-                  </a>
-                  <a href={`potplayer://${panStream.directUrl}`} className="btn-ghost btn-sm text-xs">
-                    PotPlayer
-                  </a>
-                  <button type="button" className="btn-ghost btn-sm text-xs" onClick={downloadPanM3u}>
-                    导出 .m3u
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm text-xs"
-                    onClick={async () => {
-                      const ok = await copyToClipboard(panStream.directUrl);
-                      toast(ok ? '原画直链已复制' : '复制失败', ok ? 'success' : 'error');
-                    }}
-                  >
-                    复制原画直链
-                  </button>
-                </div>
+                {panAccount?.webProxyEnabled !== false && panVariants.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line/60">
+                    <span className="text-[11px] text-faint mr-1">网页画质</span>
+                    {panVariants.map((variant) => {
+                      const active = activePanVariant?.label === variant.label;
+                      return (
+                        <button
+                          key={variant.label}
+                          type="button"
+                          onClick={() => handleSelectPanQuality(variant.label)}
+                          className={cn(
+                            'rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors',
+                            active
+                              ? 'bg-accent text-on-accent'
+                              : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          {variant.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

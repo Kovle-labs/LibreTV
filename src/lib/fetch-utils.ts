@@ -1,5 +1,6 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
+import type { Dispatcher } from 'undici';
 import { allowLivePrivate, checkLiveUrlAllowed, checkUpstreamAllowed, runWithSSRFProtection } from './ssrf';
 
 export interface FetchOptions extends RequestInit {
@@ -45,6 +46,8 @@ export interface SafeRedirectOptions {
    * 超时触发即整链失败（内部 controller 已 abort，对齐直播路由原行为）。
    */
   headerTimeoutMs?: number;
+  /** 可选会话级受控 Dispatcher（如网盘流分片复用 Keep-Alive 长连接，降低跨境握手开销） */
+  dispatcher?: Dispatcher;
 }
 
 /** 需要原样透传的中断/超时语义：调用方靠 name 判定「超时」，不能被包装成普通错误 */
@@ -101,7 +104,7 @@ export async function fetchWithSafeRedirects(
   init: Omit<RequestInit, 'redirect'> = {},
   options: SafeRedirectOptions = {}
 ): Promise<FetchResult> {
-  const { allowPrivate = false, headerTimeoutMs } = options;
+  const { allowPrivate = false, headerTimeoutMs, dispatcher } = options;
   // 两个角色必须分开（#980）：allowPrivate 只决定「逐跳用哪把尺子」（下方
   // checkLiveUrlAllowed / checkUpstreamAllowed）；连接层是否放行内网要另看部署
   // 开关 LIVE_ALLOW_PRIVATE。此前把 allowPrivate 原样传进受保护作用域，而直播
@@ -110,7 +113,7 @@ export async function fetchWithSafeRedirects(
   // 取交集而非直接用开关：点播路径（allowPrivate=false）不受该开关影响，仍与
   // 修复前一样严格，开关只作用于本来就声明走直播口径的调用方。
   const connectAllowPrivate = allowPrivate && allowLivePrivate();
-  return runWithSSRFProtection({ allowPrivate: connectAllowPrivate }, async () => {
+  return runWithSSRFProtection({ allowPrivate: connectAllowPrivate, dispatcher }, async () => {
     let current = url;
     // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
     const controller = new AbortController();

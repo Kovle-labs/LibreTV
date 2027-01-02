@@ -166,6 +166,8 @@ export async function checkLiveUrlAllowed(urlString: string): Promise<UpstreamVe
 export interface SSRFProtectionContext {
   active: boolean;
   allowPrivate?: boolean;
+  /** 可选会话级受控 Dispatcher（如网盘分片代理复用 Keep-Alive 连接池，生命周期由调用方释放） */
+  dispatcher?: Dispatcher;
 }
 
 const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
@@ -180,8 +182,8 @@ const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
  *    只要解析结果包含任何私网/保留 IP，立即抛出 ERR_SSRF_BLOCKED 中断连接，杜绝 DNS Rebinding TOCTOU 绕过；
  * 4. 禁用连接保活：使用完毕即释放连接，不留复用窗口。
  */
-export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent {
-  const { allowPrivate = false } = options;
+export function createSSRFAgent(options: { allowPrivate?: boolean; keepAlive?: boolean } = {}): Agent {
+  const { allowPrivate = false, keepAlive = false } = options;
 
   function safeLookup(
     hostname: string,
@@ -250,8 +252,9 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
   return new Agent({
     connect: ssrfConnect,
     pipelining: 0,
-    keepAliveTimeout: 1,
-    keepAliveMaxTimeout: 1,
+    keepAliveTimeout: keepAlive ? 30_000 : 1,
+    keepAliveMaxTimeout: keepAlive ? 60_000 : 1,
+    ...(keepAlive ? { connections: 16 } : {}),
   });
 }
 
@@ -310,7 +313,7 @@ function requestTargetUrl(input: RequestInfo | URL): string {
  * 在每次请求前仍然执行，内网/保留地址目标依旧会被拦下。
  */
 export function createUpstreamDispatcher(
-  options: { allowPrivate?: boolean; url?: string } = {}
+  options: { allowPrivate?: boolean; url?: string; keepAlive?: boolean } = {}
 ): Dispatcher {
   const proxyUrl = getUpstreamProxyUrl();
   if (proxyUrl) {
@@ -324,7 +327,7 @@ export function createUpstreamDispatcher(
       return new ProxyAgent({ uri: proxyUrl });
     }
   }
-  return createSSRFAgent({ allowPrivate: options.allowPrivate });
+  return createSSRFAgent({ allowPrivate: options.allowPrivate, keepAlive: options.keepAlive });
 }
 
 const GLOBAL_FETCH_WRAPPED = Symbol.for('libretv.ssrf.fetch.wrapped');
@@ -361,11 +364,15 @@ export function installFetchSSRFProtection(): void {
       return originalFetch(input, init);
     }
 
-    // 在受保护作用域内，如果未提供专属 dispatcher，自动注入安全专用的 Agent
-    const agent = createUpstreamDispatcher({
-      allowPrivate: ctx.allowPrivate,
-      url: requestTargetUrl(input),
-    });
+    // 在受保护作用域内，优先复用调用方注入的会话级受控 Dispatcher（不在此处关闭）；
+    // 否则按次创建临时 Agent 并在请求后立即释放，杜绝跨请求连接复用。
+    const sharedDispatcher = ctx.dispatcher;
+    const agent =
+      sharedDispatcher ??
+      createUpstreamDispatcher({
+        allowPrivate: ctx.allowPrivate,
+        url: requestTargetUrl(input),
+      });
     try {
       // input/init 走 undici 自己的重载签名：DOM 的 Request 类型与 undici 的
       // Request 类型在 duplex 上要求不同，直接传会报类型不兼容，这里只是同族对象互转
@@ -373,11 +380,15 @@ export function installFetchSSRFProtection(): void {
         ...(init as object),
         dispatcher: agent,
       });
-      // 收到响应后优雅计划关闭 Agent，避免连接池跨请求保留
-      agent.close().catch(() => {});
+      if (!sharedDispatcher) {
+        // 收到响应后优雅计划关闭临时 Agent，避免连接池跨请求保留
+        agent.close().catch(() => {});
+      }
       return res as unknown as Response;
     } catch (err) {
-      agent.destroy().catch(() => {});
+      if (!sharedDispatcher) {
+        agent.destroy().catch(() => {});
+      }
       throw err;
     }
   };
@@ -393,8 +404,11 @@ installFetchSSRFProtection();
  * 在受连接级 SSRF / DNS Rebinding 防护的作用域中执行异步请求
  */
 export function runWithSSRFProtection<T>(
-  options: { allowPrivate?: boolean } = {},
+  options: { allowPrivate?: boolean; dispatcher?: Dispatcher } = {},
   fn: () => Promise<T>
 ): Promise<T> {
-  return ssrfStorage.run({ active: true, allowPrivate: options.allowPrivate }, fn);
+  return ssrfStorage.run(
+    { active: true, allowPrivate: options.allowPrivate, dispatcher: options.dispatcher },
+    fn
+  );
 }

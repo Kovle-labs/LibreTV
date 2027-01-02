@@ -126,6 +126,22 @@ describe('quarkDriver', () => {
 
     expect(stream.directUrl).toBe('https://cdn.quark.cn/file/movie.mkv?sig=1');
     expect(stream.hlsUrl).toBe('https://cdn.quark.cn/hls/4k.m3u8');
+    expect(stream.hlsVariants).toEqual([
+      {
+        resolution: '4k',
+        label: '4K',
+        width: undefined,
+        height: 2160,
+        url: 'https://cdn.quark.cn/hls/4k.m3u8',
+      },
+      {
+        resolution: 'high',
+        label: '1080P',
+        width: undefined,
+        height: 1080,
+        url: 'https://cdn.quark.cn/hls/1080.m3u8',
+      },
+    ]);
     expect(stream.headers.Cookie).toBe('my_cookie=123');
 
     // Wait one microtask tick for async FIFO cleanup

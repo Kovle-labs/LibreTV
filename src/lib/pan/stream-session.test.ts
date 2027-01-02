@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createPanStreamSession,
+  getPanSessionDispatcher,
   getPanStreamSession,
   isAllowedPanStreamUrl,
   registerPanStreamUrl,
@@ -31,5 +32,16 @@ describe('pan stream-session security (H2)', () => {
     expect(isAllowedPanStreamUrl(session!, segUrl)).toBe(false);
     registerPanStreamUrl(session!, segUrl);
     expect(isAllowedPanStreamUrl(session!, segUrl)).toBe(true);
+  });
+
+  it('同一会话复用同一个 Keep-Alive dispatcher 实例', () => {
+    const token = createPanStreamSession({ Cookie: '__puus=secret' }, [
+      'https://video-h.drive.quark.cn/qv/abc/media.m3u8',
+    ]);
+    const session = getPanStreamSession(token)!;
+    const d1 = getPanSessionDispatcher(session, 'https://video-h.drive.quark.cn/qv/abc/seg1.ts');
+    const d2 = getPanSessionDispatcher(session, 'https://video-h.drive.quark.cn/qv/abc/seg2.ts');
+    expect(d1).toBe(d2);
+    void d1.close();
   });
 });

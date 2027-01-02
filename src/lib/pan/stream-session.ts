@@ -1,10 +1,14 @@
 import { randomBytes } from 'node:crypto';
+import type { Dispatcher } from 'undici';
+import { createUpstreamDispatcher } from '../ssrf';
 
 export interface PanStreamSession {
   headers: Record<string, string>;
   /** 精确 URL 白名单：仅允许本次播放的清单及由 rewriteM3u8With 动态注册的子分片 URI */
   allowedUrls: Set<string>;
   expiresAt: number;
+  /** 本会话专属的 Keep-Alive 连接池（内建连接级 SSRF 校验），消除跨境每分片冷握手 */
+  dispatcher?: Dispatcher;
 }
 
 const SESSION_TTL_MS = 3 * 60 * 60 * 1000;
@@ -27,13 +31,26 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
+function disposeSession(session: PanStreamSession): void {
+  if (session.dispatcher) {
+    const d = session.dispatcher;
+    session.dispatcher = undefined;
+    d.close().catch(() => {});
+  }
+}
+
 function pruneExpired(now = Date.now()): void {
   for (const [k, v] of sessions) {
-    if (v.expiresAt <= now) sessions.delete(k);
+    if (v.expiresAt <= now) {
+      disposeSession(v);
+      sessions.delete(k);
+    }
   }
   while (sessions.size > MAX_SESSIONS) {
     const oldest = sessions.keys().next().value;
     if (!oldest) break;
+    const entry = sessions.get(oldest);
+    if (entry) disposeSession(entry);
     sessions.delete(oldest);
   }
 }
@@ -62,6 +79,7 @@ export function getPanStreamSession(token: string): PanStreamSession | null {
   const entry = sessions.get(token);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
+    disposeSession(entry);
     sessions.delete(token);
     return null;
   }
@@ -86,4 +104,16 @@ export function isAllowedPanStreamUrl(session: PanStreamSession, targetUrl: stri
   const normalized = normalizeHttpUrl(targetUrl);
   if (!normalized) return false;
   return session.allowedUrls.has(normalized);
+}
+
+/** 获取当前网盘播放会话专属的 Keep-Alive 连接池（首次使用时按需创建） */
+export function getPanSessionDispatcher(session: PanStreamSession, targetUrl?: string): Dispatcher {
+  if (!session.dispatcher) {
+    session.dispatcher = createUpstreamDispatcher({
+      allowPrivate: false,
+      keepAlive: true,
+      url: targetUrl,
+    });
+  }
+  return session.dispatcher;
 }

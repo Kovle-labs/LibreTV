@@ -4,6 +4,7 @@ import { isPasswordConfigured } from '@/lib/auth';
 import { allowLivePrivate, isValidProxyUrl } from '@/lib/ssrf';
 import { signCastToken, verifyCastToken, type CastTokenPayload } from '@/lib/cast-token';
 import {
+  getPanSessionDispatcher,
   getPanStreamSession,
   isAllowedPanStreamUrl,
   registerPanStreamUrl,
@@ -119,6 +120,7 @@ export async function HEAD(req: Request) {
       method: 'HEAD',
       allowPrivate: auth.payload.l === 1,
       extraHeaders: auth.panSession?.headers,
+      dispatcher: auth.panSession ? getPanSessionDispatcher(auth.panSession, auth.payload.u) : undefined,
     });
     return new NextResponse(null, {
       status: res.status,
@@ -140,6 +142,7 @@ async function handleProxy(
     result = await fetchCastUpstream(payload.u, req, {
       allowPrivate: isLive,
       extraHeaders: panSession?.headers,
+      dispatcher: panSession ? getPanSessionDispatcher(panSession, payload.u) : undefined,
     });
   } catch (err) {
     return upstreamErrorResponse(err);

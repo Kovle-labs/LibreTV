@@ -3,6 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8With } from '@/lib/m3u8';
 import {
+  getPanSessionDispatcher,
   getPanStreamSession,
   isAllowedPanStreamUrl,
   registerPanStreamUrl,
@@ -39,10 +40,16 @@ export async function GET(req: Request) {
   if (range) upstreamHeaders.Range = range;
 
   try {
-    const { res: upstream, finalUrl } = await fetchWithSafeRedirects(target, {
-      headers: upstreamHeaders,
-      signal: req.signal,
-    });
+    const { res: upstream, finalUrl } = await fetchWithSafeRedirects(
+      target,
+      {
+        headers: upstreamHeaders,
+        signal: req.signal,
+      },
+      {
+        dispatcher: getPanSessionDispatcher(session, target),
+      }
+    );
 
     if (!upstream.ok && upstream.status !== 206) {
       return NextResponse.json(

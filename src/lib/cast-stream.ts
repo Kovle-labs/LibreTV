@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import type { Dispatcher } from 'undici';
 import { fetchWithSafeRedirects } from './fetch-utils';
 import { rewriteM3u8With } from './m3u8';
 import { signCastToken } from './cast-token';
@@ -138,6 +139,7 @@ export async function fetchCastUpstream(
     method?: 'GET' | 'HEAD';
     allowPrivate?: boolean;
     extraHeaders?: Record<string, string>;
+    dispatcher?: Dispatcher;
   } = {}
 ): Promise<CastUpstreamResult> {
   const headers: Record<string, string> = {
@@ -155,7 +157,11 @@ export async function fetchCastUpstream(
   return fetchWithSafeRedirects(
     targetUrl,
     { headers, signal, method: options.method || 'GET' },
-    { headerTimeoutMs: CAST_HEADER_TIMEOUT_MS, allowPrivate: Boolean(options.allowPrivate) }
+    {
+      headerTimeoutMs: CAST_HEADER_TIMEOUT_MS,
+      allowPrivate: Boolean(options.allowPrivate),
+      dispatcher: options.dispatcher,
+    }
   );
 }
 

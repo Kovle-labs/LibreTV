@@ -300,20 +300,35 @@ export interface PanEpisodeFile {
   size?: number;
 }
 
+export interface PanHlsVariant {
+  /** 清晰度标识：如 4k / 2k / super / high / low / normal */
+  resolution: string;
+  /** 展示标签：如 4K / 2K / 1080P / 720P / 480P */
+  label: string;
+  width?: number;
+  height?: number;
+  /** 上游 HLS 地址 */
+  url: string;
+  /** 经 /api/pan/stream 代理的播放地址（由 /api/pan/play 填充） */
+  proxyUrl?: string;
+}
+
 export interface PanStreamResult {
   provider: PanProvider;
   filename: string;
   /** 原画直链（需携带 headers 访问） */
   directUrl: string;
-  /** 网盘在线转码 HLS 地址（上游原始地址） */
+  /** 网盘在线转码 HLS 地址（最高可用清晰度的上游原始地址） */
   hlsUrl?: string;
+  /** 网盘可用清晰度列表（按画质从高到低排序，用于网页端按带宽自由切换） */
+  hlsVariants?: PanHlsVariant[];
   /** 带短时会话 token 的站内代理 HLS 地址（解决夸克 CDN 412 / CORS，仅 Web 代理开启时使用） */
   proxyHlsUrl?: string;
   /** 短时网盘流会话 token（仅用于服务端受控代理/投屏，绝不含 Cookie 原文） */
   castSessionToken?: string;
-  /** 原画直链必需的请求头（全站共享模式下不含 Cookie，防止凭据泄露） */
+  /** 原画直链必需的请求头 */
   headers: Record<string, string>;
-  /** 本次换流使用的是个人本机 Cookie 还是全站共享 Cookie */
+  /** 账号来源（当前固定为个人本机配置） */
   cookieSource?: 'personal' | 'shared';
   /** 预估过期时间戳（ms） */
   expiresAt: number;
