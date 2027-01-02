@@ -84,8 +84,16 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
   const customImageProxy = useAppStore((s) => s.customImageProxy);
 
   const [view, setView] = useState<View>('all');
-  /** 当前展开的分组名；null = 全部折叠。同时只展开一个（手风琴） */
+  /** 当前展开的分组名；null = 全部折叠。首次有频道时默认展开当前台所在组或首组，避免满屏折叠文件夹 */
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
+  const autoExpandedRef = useRef(false);
+  useEffect(() => {
+    if (autoExpandedRef.current || channels.length === 0) return;
+    const active = channels.find((c) => c.url === currentUrl);
+    const initialGroup = active?.group ?? groups[0] ?? '';
+    setExpandedGroup(initialGroup);
+    autoExpandedRef.current = true;
+  }, [channels, groups, currentUrl]);
   const [keyword, setKeyword] = useState('');
   const debouncedKeyword = useDebouncedValue(keyword, SEARCH_DEBOUNCE_MS);
   const [sortMode, setSortMode] = useState<LiveSortMode>('default');

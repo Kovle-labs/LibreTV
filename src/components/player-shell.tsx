@@ -13,7 +13,7 @@ import {
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { CONTROL_SHOW_CLASS, syncMiniProgressBar } from '@/lib/mini-progress-bar';
 import { loadCacheSettings } from '@/lib/video-cache';
-import { formatTime } from '@/lib/utils';
+import { formatTime, hasOpenModal } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
   findActiveSegment,
@@ -959,9 +959,11 @@ export function PlayerShell({
 
     // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
     const shortcuts = (e: KeyboardEvent) => {
+      // 存在模态弹窗（如换源、设置、登录）时不劫持按键
+      if (hasOpenModal()) return;
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.closest('button')) return;
       const current = artRef.current;
       if (!current) return;
       if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); return; } // 由父层处理集数切换
@@ -1269,11 +1271,26 @@ export function PlayerShell({
         </button>
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
-          <p className="text-danger text-sm">{error}</p>
-          <button className="btn-ghost text-xs" onClick={() => location.reload()}>
-            重新加载
-          </button>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-4 text-center">
+          <p className="text-danger text-sm max-w-md">{error}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20 hover:!bg-white/20"
+              onClick={() => location.reload()}
+            >
+              重新加载
+            </button>
+            {propsRef.current.onRequestSwitchSource && (
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => propsRef.current.onRequestSwitchSource?.(error)}
+              >
+                切换资源
+              </button>
+            )}
+          </div>
         </div>
       )}
       {(hint || undoSkip) && (

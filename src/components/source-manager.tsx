@@ -5,6 +5,7 @@ import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
+import { ThemeSegmentedControl } from './theme';
 import { LiveSourceManager } from './live-source-manager';
 import { PanSourceManager } from './pan-source-manager';
 import {
@@ -579,31 +580,31 @@ function PlaybackPanel() {
       <div className="space-y-3">
         <ToggleRow
           label="广告切片过滤"
-          description="剔除播放列表中的广告分片段落（按分片 URL 特征、片头插入与长片间超短中插识别，不动 DISCONTINUITY 时间轴）"
+          description="过滤播放列表中的广告切片"
           checked={store.adFilter}
           onChange={(v) => store.updateSettings({ adFilter: v })}
         />
         <ToggleRow
           label="自动连播"
-          description="单集播放结束后自动播放下一集"
+          description="播完后自动播放下一集"
           checked={store.autoplayNext}
           onChange={(v) => store.updateSettings({ autoplayNext: v })}
         />
         <ToggleRow
           label="自动跳过片段"
-          description="命中片头/中段标记时跳到片段末尾，命中片尾标记时结束本集（是否连播下一集由「自动连播」决定）；关闭后三类都只显示跳过按钮（标记在播放页「跳过标记」中设置）"
+          description="自动跳过已标记的片头、中段与片尾"
           checked={store.autoSkipSegments}
           onChange={(v) => store.updateSettings({ autoSkipSegments: v })}
         />
         <ToggleRow
           label="音量增强"
-          description="音量拉到 100% 仍偏小时用：经 Web Audio 增益链把输出再放大约 1.8 倍并软限幅防破音。增益与音量滑块相乘，会让所有档位的响度整体抬高，故默认关闭。跨域直连且未开启 CORS 的直播流受浏览器限制不生效（走代理或 hls.js 的源正常）"
+          description="放大音量至约 1.8 倍"
           checked={store.volumeBoost}
           onChange={(v) => store.updateSettings({ volumeBoost: v })}
         />
         <ToggleRow
           label="底部细进度条"
-          description="控制栏收起后，在画面底边常驻一条 3px 进度线，不开控件也能瞄一眼进度。关闭后鼠标移开即完全隐藏（全屏观影不留任何控件），需要看进度时把鼠标移回画面即可"
+          description="控制栏隐藏时在画面底部保留进度线"
           checked={store.miniProgressBar}
           onChange={(v) => store.updateSettings({ miniProgressBar: v })}
         />
@@ -613,7 +614,7 @@ function PlaybackPanel() {
         <div className="flex items-center justify-between gap-3 pt-3 mt-3 border-t border-line">
           <div className="min-w-0">
             <div className="text-sm text-content">跳过片段标记</div>
-            <div className="text-xs text-faint">已记录 {markCount} 部；在播放页「跳过标记」中设置，可逐剧关闭</div>
+            <div className="text-xs text-faint">已记录 {markCount} 部</div>
           </div>
           <button className="btn-ghost btn-sm shrink-0" onClick={() => setClearMarksOpen(true)}>
             清除全部
@@ -664,7 +665,7 @@ function VideoCachePanel() {
     <div className="space-y-3 pt-3 mt-3 border-t border-line">
       <ToggleRow
         label="片段本地缓存"
-        description="暂停或观看时把后续分片缓存到浏览器本地，二次播放与断网卡顿时直接命中（存储于本机，不计入配置导出）"
+        description="预缓存后续分片到本地，减少播放卡顿"
         checked={enabled}
         onChange={(v) => {
           const next = saveCacheSettings({ enabled: v });
@@ -697,9 +698,9 @@ function ImagePanel() {
   const store = useAppStore();
   const mode = store.imageProxyMode;
   const description: Record<'direct' | 'proxy' | 'custom', string> = {
-    direct: '原站直连；豆瓣封面自动换公共镜像，仍失败回退内置代理。最省服务器流量',
-    proxy: '封面优先经本站服务器转发并伪装来源，失败自动回退公共镜像/直连。最稳定，消耗服务器流量',
-    custom: '使用你填写的模板转发封面图',
+    direct: '优先直连，失败自动回退代理',
+    proxy: '经本站代理转发，加载更稳定',
+    custom: '使用自定义代理模板',
   };
   return (
     <section>
@@ -755,17 +756,19 @@ function HomePanel() {
   const store = useAppStore();
   return (
     <section>
-      <SectionTitle title="首页与内容过滤" />
+      <SectionTitle title="外观与首页内容" />
       <div className="space-y-3">
+        <div className="flex items-center justify-between gap-3 py-1">
+          <p className="text-sm text-content">外观主题</p>
+          <ThemeSegmentedControl />
+        </div>
         <ToggleRow
           label="成人内容过滤"
-          description="过滤“伦理片”等分类的结果"
           checked={store.yellowFilter}
           onChange={(v) => store.updateSettings({ yellowFilter: v })}
         />
         <ToggleRow
           label="首页推荐"
-          description="在首页展示推荐内容"
           checked={store.doubanEnabled}
           onChange={(v) => store.updateSettings({ doubanEnabled: v })}
         />
@@ -943,6 +946,7 @@ function SourceSubscriptions() {
   // 每个订阅独立的同步状态，允许多个订阅并行同步（此前单值状态会串台）
   const [syncing, setSyncing] = useState<Set<string>>(new Set());
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [confirmPublish, setConfirmPublish] = useState(false);
 
   const sync = async (url: string) => {
     setSyncing((prev) => new Set(prev).add(url));
@@ -1132,11 +1136,11 @@ function SourceSubscriptions() {
             </button>
             <button
               className="btn-ghost btn-sm"
-              onClick={() => void publish()}
+              onClick={() => setConfirmPublish(true)}
               disabled={publishing}
               title="把当前已勾选启用的源上传到公开粘贴板，生成可直接订阅的链接"
             >
-              {publishing ? '发布中…' : '发布为链接'}
+              {publishing ? '发布中…' : '公开分享'}
             </button>
           </div>
         }
@@ -1309,6 +1313,19 @@ function SourceSubscriptions() {
         </ul>
       )}
 
+      {/* 重操作：公开分享会把已启用源地址发往第三方公开粘贴板，先确认并说明范围 */}
+      <ConfirmDialog
+        open={confirmPublish}
+        title="公开分享当前启用的源？"
+        message={`将把当前已勾选的 ${store.selectedKeys.length} 个点播源和 ${store.liveSelectedUrls.length} 个直播源地址上传到第三方公开粘贴板，生成任何人可读的订阅链接。请确认不含私有或带密钥的地址。`}
+        confirmLabel="确认公开分享"
+        onCancel={() => setConfirmPublish(false)}
+        onConfirm={() => {
+          setConfirmPublish(false);
+          void publish();
+        }}
+      />
+
       {/* 重操作：删除订阅会级联移除其导入的源，先确认并说明影响面 */}
       <ConfirmDialog
         open={pendingDelete !== null}
@@ -1389,7 +1406,7 @@ function ConfigIoPanel() {
 
   return (
     <section>
-      <SectionTitle title="配置导入导出" hint="导出/导入包含数据源、订阅与偏好设置的整机配置" />
+      <SectionTitle title="配置导入导出" />
       <div className="flex gap-2">
         <button className="btn-ghost flex-1 text-xs" onClick={doExport}>
           导出配置

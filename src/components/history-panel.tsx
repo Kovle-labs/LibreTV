@@ -144,6 +144,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
   const { toast } = useToast();
   const [imgFailed, setImgFailed] = useState(false);
   const source = resolveSource({ customAPIs, envSources }, item.sourceKey);
+  const sourceLabel = source?.name ?? (item.panProvider ? '夸克网盘 4K' : item.sourceKey);
 
   const hasPercent =
     item.playbackPosition > 10 && item.duration > 0 && item.playbackPosition < item.duration * 0.95;
@@ -219,6 +220,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-content truncate">{item.title}</div>
             <div className="text-xs text-faint mt-0.5 flex items-center gap-1.5 flex-wrap">
+              <span className="tag bg-chip text-muted max-w-[8rem] truncate">{sourceLabel}</span>
               {item.totalEpisodes > 0 && <span>第 {item.episodeIndex + 1}/{item.totalEpisodes} 集</span>}
               {hasPercent && <span>· {formatTime(item.playbackPosition)}</span>}
               <span>· {formatRelativeTime(item.timestamp)}</span>
@@ -234,7 +236,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
       <button
         className={cn(
           'absolute right-2 top-2 p-2 rounded-full text-faint hover:text-danger',
-          'opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity'
+          'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity'
         )}
         aria-label="删除记录"
         title="删除记录（可在提示中撤销）"

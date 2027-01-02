@@ -92,6 +92,12 @@ export function hostnameOf(url: string): string {
   }
 }
 
+/** 当前是否存在打开的模态弹窗/抽屉（用于屏蔽背景页全局快捷键） */
+export function hasOpenModal(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]'));
+}
+
 /** 为分享链接等场景构造观看页 URL */
 export function buildWatchUrl(params: {
   sourceKey: string;
@@ -101,6 +107,7 @@ export function buildWatchUrl(params: {
   episodeUrl?: string;
   sourceUrl?: string;
   detail?: string;
+  position?: number;
   panProvider?: string;
   panShare?: string;
   panPwd?: string;
@@ -113,6 +120,9 @@ export function buildWatchUrl(params: {
   if (params.episodeUrl) sp.set('url', params.episodeUrl);
   if (params.sourceUrl) sp.set('sourceUrl', params.sourceUrl);
   if (params.detail) sp.set('detail', params.detail);
+  if (typeof params.position === 'number' && Number.isFinite(params.position) && params.position > 10) {
+    sp.set('position', String(Math.floor(params.position)));
+  }
   if (params.panProvider) sp.set('panProvider', params.panProvider);
   if (params.panShare) sp.set('panShare', params.panShare);
   if (params.panPwd) sp.set('panPwd', params.panPwd);

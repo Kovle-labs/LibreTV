@@ -43,7 +43,7 @@ import {
   upsertHistory,
   db,
 } from '@/lib/db';
-import { cn, formatTime } from '@/lib/utils';
+import { cn, formatTime, hasOpenModal } from '@/lib/utils';
 import { copyToClipboard } from '@/lib/clipboard';
 import { episodeTooltip, getEpisodeLabels, hasLongEpisodeLabels } from '@/lib/episode-labels';
 import type { PanProvider } from '@/lib/types';
@@ -65,7 +65,14 @@ function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const store = useAppStore();
-  const { verified } = useAuth();
+  const { checked, verified, setupRequired, openLogin } = useAuth();
+  const autoLoginOpenedRef = useRef(false);
+  useEffect(() => {
+    if (checked && !verified && !autoLoginOpenedRef.current) {
+      autoLoginOpenedRef.current = true;
+      openLogin();
+    }
+  }, [checked, verified, openLogin]);
   const { toast } = useToast();
 
   const sourceKey = searchParams.get('source') || '';
@@ -320,10 +327,14 @@ function WatchContent() {
     [markKey, toast]
   );
 
-  // Alt+←/→ 集数切换快捷键
+  // Alt+←/→ 集数切换快捷键（存在模态弹窗或输入焦点时不穿透）
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (!e.altKey) return;
+      if (!e.altKey || hasOpenModal()) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
       if (e.key === 'ArrowLeft' && currentIndex > 0) {
         e.preventDefault();
         goEpisode(currentIndex - 1);
@@ -340,8 +351,36 @@ function WatchContent() {
 
   if (!verified) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p className="text-faint text-sm">等待访问验证...</p>
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div className="text-center max-w-sm space-y-3">
+          {!checked ? (
+            <div className="flex flex-col items-center gap-2">
+              <Spinner size="md" />
+              <p className="text-faint text-sm">正在检查访问权限...</p>
+            </div>
+          ) : (
+            <>
+              <h1 className="text-content font-medium">
+                {setupRequired ? '服务尚未配置访问密码' : '需要验证后才能观看'}
+              </h1>
+              <p className="text-sm text-muted leading-relaxed">
+                {setupRequired
+                  ? '管理员需在部署配置中设置 PASSWORD 环境变量后才能使用本服务。'
+                  : '请输入访问密码以继续观看，或返回首页。'}
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                {!setupRequired && (
+                  <button type="button" className="btn-primary btn-sm" onClick={openLogin}>
+                    输入密码
+                  </button>
+                )}
+                <Link href="/" className="btn-ghost btn-sm">
+                  返回首页
+                </Link>
+              </div>
+            </>
+          )}
+        </div>
       </div>
     );
   }
@@ -475,6 +514,7 @@ function WatchContent() {
                       [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
                     });
                   }}
+                  onRequestSwitchSource={() => setSwitchOpen(true)}
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center p-4 text-center">
@@ -487,10 +527,8 @@ function WatchContent() {
                     <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」扫码登录或填写夸克网盘 Cookie</p>
                   ) : isPanMode && panStream ? (
                     <div className="space-y-3 max-w-md">
-                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链（无在线转码流）</p>
-                      <p className="text-xs text-faint">
-                        为避免消耗云服务器带宽与浏览器 MKV/杜比兼容问题，请使用本地播放器直接播原画：
-                      </p>
+                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链</p>
+                      <p className="text-xs text-faint">请使用本地播放器直接打开原画：</p>
                       <div className="flex flex-wrap justify-center gap-2">
                         <a href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-primary btn-sm">
                           IINA 打开
@@ -507,13 +545,31 @@ function WatchContent() {
                       </div>
                     </div>
                   ) : (
-                    <p className="text-faint text-sm">
-                      {panPlayQuery.error instanceof Error
-                        ? panPlayQuery.error.message
-                        : detailQuery.isError
-                          ? (detailQuery.error instanceof Error ? detailQuery.error.message : '视频加载失败，请尝试其他资源')
-                          : '无可用播放地址'}
-                    </p>
+                    <div className="space-y-3 max-w-md">
+                      <p className="text-faint text-sm">
+                        {panPlayQuery.error instanceof Error
+                          ? panPlayQuery.error.message
+                          : detailQuery.isError
+                            ? (detailQuery.error instanceof Error ? detailQuery.error.message : '视频加载失败，请尝试其他资源')
+                            : '无可用播放地址'}
+                      </p>
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20"
+                          onClick={() => void detailQuery.refetch()}
+                        >
+                          重试
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => setSwitchOpen(true)}
+                        >
+                          切换资源
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
@@ -522,7 +578,7 @@ function WatchContent() {
             {isPanMode && panStream && (
               <div className="mt-3 rounded-lg border border-line bg-surface-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
-                  <span className="text-emerald-400 font-medium mr-2">夸克 4K · 零云流量</span>
+                  <span className="text-emerald-400 font-medium mr-2">夸克 4K</span>
                   <span className="text-muted truncate">{panStream.filename}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -683,6 +739,7 @@ function WatchContent() {
           currentSourceKey={sourceKey}
           currentVodId={vodId}
           currentIndex={currentIndex}
+          getCurrentTime={() => playerApiRef.current?.getCurrentTime() ?? 0}
           onClose={() => setSwitchOpen(false)}
         />
       )}

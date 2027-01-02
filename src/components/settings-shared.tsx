@@ -66,7 +66,7 @@ export function ToggleRow({
   onChange,
 }: {
   label: string;
-  description: string;
+  description?: string;
   checked: boolean;
   onChange: (v: boolean) => void;
 }) {
@@ -74,7 +74,7 @@ export function ToggleRow({
     <div className="flex items-center justify-between gap-4 py-0.5">
       <div className="min-w-0">
         <div className="text-sm text-content">{label}</div>
-        <div className="text-xs text-faint">{description}</div>
+        {description && <div className="text-xs text-faint">{description}</div>}
       </div>
       <Switch checked={checked} onChange={onChange} label={label} />
     </div>

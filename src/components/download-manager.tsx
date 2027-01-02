@@ -366,103 +366,123 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     t.status === 'completed' && t.savedToDisk === false ? '已生成，待保存' : statusLabel[t.status];
 
   return (
-    <Drawer open={isOpen} onClose={onClose} title="下载管理" width="max-w-lg">
+    <Drawer open={isOpen} onClose={onClose} title="下载管理" width="max-w-lg" mobileFull>
       <div className="space-y-3">
-        <div className="card p-3 flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm text-content">经服务器中转下载</p>
-            <p className="text-xs text-faint">
-              直连被跨域 / 防盗链 / 混合内容拦下时开启：整集流量（含分片与密钥）经服务器转发，
-              带宽由部署者承担。仅对之后开始的任务生效。
-            </p>
-          </div>
-          <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
-        </div>
-        <p className="text-xs text-faint">
-          保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'}
-          {capability === 'memory' && '，浏览器不回报是否已保存'}
-          {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
-          同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
-        </p>
-        {tasks.length === 0 && (
+        {tasks.length === 0 ? (
           <div className="py-10 text-center text-sm text-faint">
-            暂无下载任务。在播放页点击「下载本集」开始。
+            暂无下载任务。在播放页点击「下载本集」即可开始。
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {tasks.map((t) => (
+              <div key={t.id} className="card p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm text-content truncate">{t.title}</p>
+                    <p className="text-xs text-faint">
+                      {t.format.toUpperCase()} · {entryLabel(t)}
+                      {t.status === 'downloading' && t.total > 0 ? ` · ${t.finished}/${t.total} 分片` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {t.status === 'downloading' && (
+                      <button
+                        type="button"
+                        className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                        onClick={() => void onPauseResume(t)}
+                      >
+                        暂停
+                      </button>
+                    )}
+                    {(t.status === 'paused' || t.status === 'waiting' || t.status === 'error') && (
+                      <button
+                        type="button"
+                        className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                        onClick={() => void onPauseResume(t)}
+                      >
+                        继续
+                      </button>
+                    )}
+                    {t.status === 'completed' && t.savedToDisk === false && savedTargets.current.has(t.id) && (
+                      <button
+                        type="button"
+                        className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                        onClick={() => onResave(t)}
+                      >
+                        保存到设备
+                      </button>
+                    )}
+                    {t.status === 'completed' && t.savedToDisk === false && !savedTargets.current.has(t.id) && (
+                      <button
+                        type="button"
+                        className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
+                        onClick={() => void onRedownload(t)}
+                      >
+                        重新下载
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={
+                        t.status === 'downloading' || t.status === 'waiting'
+                          ? '取消下载'
+                          : t.status === 'completed' && t.savedToDisk === false
+                            ? '丢弃未保存文件并删除记录'
+                            : '删除下载记录'
+                      }
+                      title={
+                        t.status === 'downloading' || t.status === 'waiting'
+                          ? '取消下载'
+                          : t.status === 'completed' && t.savedToDisk === false
+                            ? '丢弃未保存文件'
+                            : '删除记录'
+                      }
+                      className="p-1.5 rounded bg-chip hover:bg-hover text-content transition-colors"
+                      onClick={() => void onCancel(t)}
+                    >
+                      <Icon name="close" className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                {t.status === 'completed' && t.savedToDisk === false && (
+                  <p className="text-xs text-faint">
+                    {savedTargets.current.has(t.id)
+                      ? '内存聚合无法确认浏览器是否真的保存：请到浏览器下载列表核对，没保存成功就再点「保存到设备」。'
+                      : '暂存内容已随页面刷新丢失，需要整集重新下载。'}
+                  </p>
+                )}
+                {(t.status === 'downloading' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
+                  <div className="h-1.5 rounded-full bg-chip overflow-hidden">
+                    <div
+                      className="h-full bg-accent transition-all"
+                      style={{ width: `${t.total > 0 ? Math.min(100, Math.round((t.finished / t.total) * 100)) : 0}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         )}
-        {tasks.map((t) => (
-          <div key={t.id} className="card p-3 space-y-2">
-            <div className="flex items-start justify-between gap-2">
+
+        {/* 下载选项与保存能力折叠在任务列表之后，避免技术参数抢占首屏 */}
+        <details className="rounded-lg border border-line bg-chip/40 p-3 text-xs">
+          <summary className="cursor-pointer select-none font-medium text-muted hover:text-content">
+            下载选项与保存方式（进行中 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS}）
+          </summary>
+          <div className="mt-3 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm text-content truncate">{t.title}</p>
-                <p className="text-xs text-faint">
-                  {t.format.toUpperCase()} · {entryLabel(t)}
-                  {t.status === 'downloading' && t.total > 0 ? ` · ${t.finished}/${t.total} 分片` : ''}
-                </p>
+                <p className="text-sm text-content">经服务器中转下载</p>
+                <p className="text-xs text-faint mt-0.5">直连失败时开启，仅对新任务生效</p>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {t.status === 'downloading' && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => void onPauseResume(t)}
-                  >
-                    暂停
-                  </button>
-                )}
-                {(t.status === 'paused' || t.status === 'waiting' || t.status === 'error') && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => void onPauseResume(t)}
-                  >
-                    继续
-                  </button>
-                )}
-                {t.status === 'completed' && t.savedToDisk === false && savedTargets.current.has(t.id) && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => onResave(t)}
-                  >
-                    保存到设备
-                  </button>
-                )}
-                {t.status === 'completed' && t.savedToDisk === false && !savedTargets.current.has(t.id) && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded bg-chip hover:bg-hover text-xs text-content transition-colors"
-                    onClick={() => void onRedownload(t)}
-                  >
-                    重新下载
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label="删除下载任务"
-                  className="p-1.5 rounded bg-chip hover:bg-hover text-content transition-colors"
-                  onClick={() => void onCancel(t)}
-                >
-                  <Icon name="close" className="w-4 h-4" />
-                </button>
-              </div>
+              <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
             </div>
-            {t.status === 'completed' && t.savedToDisk === false && (
-              <p className="text-xs text-faint">
-                {savedTargets.current.has(t.id)
-                  ? '内存聚合无法确认浏览器是否真的保存：请到浏览器下载列表核对，没保存成功就再点「保存到设备」。'
-                  : '暂存内容已随页面刷新丢失，需要整集重新下载。'}
-              </p>
-            )}
-            {(t.status === 'downloading' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
-              <div className="h-1.5 rounded-full bg-chip overflow-hidden">
-                <div
-                  className="h-full bg-accent transition-all"
-                  style={{ width: `${t.total > 0 ? Math.min(100, Math.round((t.finished / t.total) * 100)) : 0}%` }}
-                />
-              </div>
-            )}
+            <p className="text-[11px] text-faint">
+              保存方式：{capability === 'fs-access' ? '磁盘直写' : '浏览器下载'}
+              {chunkCache ? ' · 支持断点续传' : ''}
+            </p>
           </div>
-        ))}
+        </details>
       </div>
     </Drawer>
   );

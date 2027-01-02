@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
-import { compactRemarks, formatRemarks, inferGroupRemarks } from '@/lib/remarks';
+import { formatRemarks, inferGroupRemarks } from '@/lib/remarks';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { QualityBadge } from './quality-badge';
@@ -14,18 +14,26 @@ import { useInView } from './use-in-view';
 // —— 跨源同名聚合 ——
 
 export interface AggregatedGroup {
+  /** 稳定的影片标识：不依赖成员来源列表，流式新源抵达时不会重建卡片或关掉抽屉 */
   key: string;
   name: string;
   year?: string;
   typeName?: string;
   pic?: string;
   remarks?: string;
+  isPan?: boolean;
   items: SearchResultItem[];
 }
 
-function buildGroup(name: string, year: string | undefined, items: SearchResultItem[]): AggregatedGroup {
+function buildGroup(
+  key: string,
+  name: string,
+  year: string | undefined,
+  items: SearchResultItem[],
+  isPan = false
+): AggregatedGroup {
   return {
-    key: `${name}|${year ?? ''}|${items.map((i) => `${i.sourceKey}_${i.vodId}`).join(',')}`,
+    key,
     name,
     year,
     typeName: items.find((i) => i.typeName)?.typeName,
@@ -33,20 +41,28 @@ function buildGroup(name: string, year: string | undefined, items: SearchResultI
     // 同一部剧各源文案详略不同（「全34集」/「完结」/「更新至34集」），推到统一结论，
     // 否则同一部剧的来源列表会看起来状态各异
     remarks: inferGroupRemarks(items.map((i) => i.remarks)),
+    isPan,
     items,
   };
 }
 
 /**
  * 把扁平的跨源搜索结果按「同名影片」聚合：
- * - 以名称分桶；桶内年份不一致时（同名翻拍）按年份拆分，无年份的条目并入年份桶；
- * - 保持传入顺序（搜索结果已按名称排序）。
+ * - 网盘资源独立成卡，带独立标识，不按相似名称强行并入普通点播源；
+ * - 普通点播源以名称分桶；桶内年份不一致时（同名翻拍）按年份拆分；
+ * - 组 key 只与作品标识有关，不把成员 sourceKey 拼进去，避免流式结果抵达时卡片重建。
  */
 export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
   const byName = new Map<string, SearchResultItem[]>();
+  const panByName = new Map<string, SearchResultItem[]>();
   for (const item of list) {
     const k = (item.name || '').trim();
     if (!k) continue;
+    if (item.pan) {
+      if (!panByName.has(k)) panByName.set(k, []);
+      panByName.get(k)!.push(item);
+      continue;
+    }
     if (!byName.has(k)) byName.set(k, []);
     byName.get(k)!.push(item);
   }
@@ -55,21 +71,24 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
     const years = [...new Set(items.map((i) => i.year).filter(Boolean))] as string[];
     if (years.length > 1) {
       for (const y of years) {
-        groups.push(buildGroup(name, y, items.filter((i) => i.year === y)));
+        groups.push(buildGroup(`cms|${name}|${y}`, name, y, items.filter((i) => i.year === y)));
       }
       const noYear = items.filter((i) => !i.year);
-      if (noYear.length) groups.push(buildGroup(name, undefined, noYear));
+      if (noYear.length) groups.push(buildGroup(`cms|${name}|`, name, undefined, noYear));
     } else {
-      groups.push(buildGroup(name, years[0], items));
+      groups.push(buildGroup(`cms|${name}|${years[0] ?? ''}`, name, years[0], items));
     }
+  }
+  for (const [name, items] of panByName) {
+    groups.push(buildGroup(`pan|${name}`, name, items.find((i) => i.year)?.year, items, true));
   }
   return groups;
 }
 
 /**
- * 聚合影片卡片：
- * - 单源：点击直接打开该源详情（与旧体验一致）；
- * - 多源：显示「N 个来源」徽章，点击展开各源列表，选择具体源后打开详情。
+ * 聚合影片卡片（统一入口）：
+ * - 单源、多源、网盘都保持定高网格卡片，不再原地展开撑高推挤下方卡片；
+ * - 点击统一打开详情与选源抽屉，在覆盖层内完成选集与换源。
  */
 export function AggregatedCard({
   group,
@@ -77,92 +96,61 @@ export function AggregatedCard({
   sources,
 }: {
   group: AggregatedGroup;
-  onOpen: (item: SearchResultItem) => void;
+  onOpen: (group: AggregatedGroup) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const showImg = !!group.pic && !imgFailed;
 
   const multi = group.items.length > 1;
   const adult = useMemo(() => group.items.some((i) => i.isAdult), [group.items]);
+  const itemsSignature = useMemo(
+    () => group.items.map((i) => `${i.sourceKey}_${i.vodId}`).join(','),
+    [group.items]
+  );
 
-  const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
+  const { qualities, probing, progress, prime, probeQueued, retry } = useQualityProbe(sources);
 
-  // 收起态就要有结论：先读缓存（展开时才真正探测）。
-  // 依赖 group.key 而不是 items 数组——搜索页每次重渲染都会重建分组对象，
-  // 用数组做依赖会让这个 effect 每帧触发，进而 setState 死循环。
+  // 先读画质缓存：收起态卡片直接展示已知最高画质
   useEffect(() => {
     prime(group.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group.key]);
+  }, [group.key, itemsSignature]);
 
-  // 单源卡片没有「展开」这一步：进入视口 500ms 后交给全局队列（并发 2），
-  // 首屏能先亮，又不会把一屏十几张卡同时打向源站
-  const { ref: inViewRef, inView } = useInView<HTMLDivElement>(!multi);
+  // 单源普通卡片进入视口后经全局限流队列探画质；网盘源不做 m3u8 探测
+  const shouldAutoProbe = !multi && !group.isPan;
+  const { ref: inViewRef, inView } = useInView<HTMLDivElement>(shouldAutoProbe);
   useEffect(() => {
-    if (!multi && inView) probeQueued(group.items);
+    if (shouldAutoProbe && inView) probeQueued(group.items);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [multi, inView, group.key]);
-
-  const activate = () => {
-    if (multi) {
-      const next = !expanded;
-      setExpanded(next);
-      if (next) probe(group.items);
-    } else {
-      onOpen(group.items[0]);
-    }
-  };
+  }, [shouldAutoProbe, inView, group.key, itemsSignature]);
 
   const singleItem = multi ? undefined : group.items[0];
-  const singleKey = singleItem ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
-
-  // 展开面板按画质降序（同级保持原有源顺序）：探到一个更好的就往上走，
-  // 用户不必自己横向比较三行灰字。没探到 / 未探到的排在最后。
-  const heightOf = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
-  const sortedItems = useMemo(() => {
-    const height = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
-    return group.items
-      .map((item, index) => ({ item, index }))
-      .sort((a, b) => height(b.item) - height(a.item) || a.index - b.index)
-      .map((entry) => entry.item);
-  }, [group.items, qualities]);
-  const bestHeight = sortedItems.reduce((max, item) => Math.max(max, heightOf(item)), 0);
-  // 并列最高时只强调排在第一的那一行：三个源里框两个等于没有推荐
-  const firstBest = sortedItems.find((item) => bestHeight > 0 && heightOf(item) === bestHeight);
-  const bestKey = firstBest ? qualityKey(firstBest.sourceKey, firstBest.vodId) : undefined;
-  // 各源集数一致时（常见：同剧多源同步更新）只在表头说一次，逐行不再重复
-  const remarksList = sortedItems.map((item) => compactRemarks(item.remarks));
-  const sharedRemarks =
-    remarksList.length > 0 && remarksList.every((label) => label && label === remarksList[0])
-      ? remarksList[0]
-      : undefined;
+  const singleKey = singleItem && !group.isPan ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
 
   return (
     <div
       ref={inViewRef}
-      className={cn('card', !multi && 'hover:scale-[1.02] hover:shadow-md', multi && expanded && 'ring-1 ring-accent/40')}
+      className="card h-full hover:border-accent/50 hover:shadow-md transition-all"
     >
-      {/* 不用 h-full：展开面板需要撑高卡片，等高裁切会让面板不可见 */}
       <div
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
         tabIndex={0}
-        aria-expanded={multi ? expanded : undefined}
-        onClick={activate}
+        onClick={() => onOpen(group)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            activate();
+            onOpen(group);
           }
         }}
+        aria-label={`查看《${group.name}》详情${multi ? `（${group.items.length} 个来源）` : ''}`}
       >
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip overflow-hidden">
             <SmartImage
               url={group.pic}
               mode={imageProxyMode}
@@ -171,23 +159,19 @@ export function AggregatedCard({
               className="absolute inset-0 h-full w-full object-cover"
               onExhausted={() => setImgFailed(true)}
             />
-            <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
-            {multi && (
-              <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
-                {group.items.length} 源
-              </span>
-            )}
+            <div className="absolute inset-0 bg-gradient-to-r from-black/25 to-transparent" />
           </div>
         ) : (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
-            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip/70 border-r border-line/50 flex flex-col items-center justify-center gap-1.5 px-2 text-center">
+            <svg className="w-7 h-7 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={1.5}
+                d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z"
+              />
             </svg>
-            {multi && (
-              <span className="absolute top-1.5 left-1.5 tag bg-black/70 text-accent font-medium">
-                {group.items.length} 源
-              </span>
-            )}
+            {group.isPan && <span className="text-[10px] text-accent font-medium">网盘资源</span>}
           </div>
         )}
 
@@ -197,10 +181,18 @@ export function AggregatedCard({
               {group.name}
             </h3>
             <div className="flex flex-wrap gap-1 mb-1.5">
-              {group.typeName && <span className="tag bg-accent/15 text-accent">{group.typeName}</span>}
-              {group.year && <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>}
+              {group.isPan && (
+                <span className="tag bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium">
+                  网盘 4K
+                </span>
+              )}
+              {group.typeName && !group.isPan && (
+                <span className="tag bg-accent/15 text-accent">{group.typeName}</span>
+              )}
+              {group.year && (
+                <span className="tag bg-purple-500/15 text-purple-600 dark:text-purple-300">{group.year}</span>
+              )}
               {adult && <span className="tag bg-pink-500/15 text-pink-600 dark:text-pink-400">(18+)</span>}
-              {/* 单源卡片没有展开列表，画质只能在这里露出；失败态可点重试 */}
               {singleKey && (
                 <QualityBadge
                   entry={qualities[singleKey]}
@@ -212,121 +204,35 @@ export function AggregatedCard({
             <p className="text-xs text-muted line-clamp-2 mb-2">{group.remarks || '暂无介绍'}</p>
           </div>
           <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate max-w-[80%]">
+            <span className="tag bg-chip text-muted truncate max-w-[72%]">
               {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
             </span>
-            {multi && (
-              <span className="flex items-center gap-1 shrink-0">
-                {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}
-                {progress.best && (
-                  <span
-                    className="tag bg-accent/15 text-accent font-medium"
-                    title={
-                      progress.known < progress.total
-                        ? `已探到 / 实测的最高画质（${progress.known}/${progress.total} 个来源已有结论）`
-                        : '已探到 / 实测的最高画质'
-                    }
-                  >
-                    {progress.best}
-                  </span>
-                )}
-                <svg
-                  className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden
+            <span className="flex items-center gap-1 shrink-0">
+              {multi && progress.best && (
+                <span
+                  className="tag bg-accent/15 text-accent font-medium"
+                  title={
+                    progress.known < progress.total
+                      ? `已探到 / 实测的最高画质（${progress.known}/${progress.total} 个来源已有结论）`
+                      : '已探到 / 实测的最高画质'
+                  }
                 >
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
-              </span>
-            )}
+                  {progress.best}
+                </span>
+              )}
+              <svg
+                className="w-3.5 h-3.5 text-faint"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+              </svg>
+            </span>
           </div>
         </div>
       </div>
-
-      {multi && expanded && (
-        <div className="border-t border-line p-2.5 animate-fade-in">
-          <div className="flex items-baseline justify-between gap-2 mb-1.5">
-            <p className="text-[10px] text-faint">
-              选择来源
-              {sharedRemarks ? ` · 均 ${sharedRemarks}` : ''}
-            </p>
-            {progress.total > 0 &&
-              (progress.done < progress.total ? (
-                <p className="text-[10px] text-faint tabular-nums">
-                  探测中 {progress.done}/{progress.total}
-                </p>
-              ) : (
-                // 探完后「3/3」已经没有信息量，换成用户真正要的结论
-                <p className="text-[10px] text-accent tabular-nums">
-                  {progress.best ? `最高 ${progress.best}` : '未能探到画质'}
-                  {progress.failed > 0 ? ` · ${progress.failed} 源未探到` : ''}
-                </p>
-              ))}
-          </div>
-          {/*
-            单列全宽行：两列在卡片实际宽度（约 330px）下每列只剩 148px，
-            源名必截断，且源数为奇数时必然留半行空。一行内「源名 / 画质 / 集数 / 播放」
-            四段排开，信息密度更高也更容易纵向扫读。
-          */}
-          <div className="flex flex-col gap-1.5">
-            {sortedItems.map((item) => {
-              const itemKey = qualityKey(item.sourceKey, item.vodId);
-              const label = compactRemarks(item.remarks);
-              const isBest = itemKey === bestKey;
-              return (
-                <div
-                  key={`${item.sourceKey}_${item.vodId}`}
-                  role="button"
-                  tabIndex={0}
-                  className={cn(
-                    'group flex w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2',
-                    'text-xs transition-all cursor-pointer',
-                    'bg-chip hover:border-accent hover:bg-accent/10',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
-                    isBest ? 'border-accent/50' : 'border-line',
-                    item.isAdult && 'border-pink-500/30'
-                  )}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpen(item);
-                  }}
-                  onKeyDown={(e) => {
-                    // 不拦冒泡会连带触发整卡的 activate（外层 div 也在监听 Enter/Space）
-                    if (e.key !== 'Enter' && e.key !== ' ') return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onOpen(item);
-                  }}
-                  aria-label={`使用 ${item.sourceName} 播放${label && !sharedRemarks ? `，${label}` : ''}`}
-                >
-                  <span className="font-medium text-content truncate flex-1 min-w-0">{item.sourceName}</span>
-                  <QualityBadge
-                    entry={qualities[itemKey]}
-                    loading={probing[itemKey]}
-                    onRetry={() => retry([item])}
-                    // 定宽 + 等宽数字：三行的 360P / 540P / 1080P 左缘对齐，不随字符数抖动
-                    className="min-w-[3.25rem] justify-center tabular-nums"
-                  />
-                  {/* 集数一致时已提到表头，逐行不再重复 */}
-                  {!sharedRemarks && label && (
-                    <span className="text-faint shrink-0 tabular-nums">{label}</span>
-                  )}
-                  <svg
-                    className="w-3.5 h-3.5 text-accent shrink-0 transition-transform group-hover:translate-x-0.5"
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
-                    aria-hidden
-                  >
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -340,13 +246,12 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
 
   return (
     <div
-      className="card cursor-pointer hover:scale-[1.02] hover:shadow-md h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      className="card cursor-pointer hover:border-accent/50 hover:shadow-md h-full transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       role="button"
       tabIndex={0}
       onClick={onClick}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
-          // 阻止空格触发页面滚动（AggregatedCard 已是此写法，此处对齐）
           e.preventDefault();
           onClick();
         }
@@ -354,20 +259,20 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
     >
       <div className="flex h-full">
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
+          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip overflow-hidden">
             <SmartImage
               url={item.pic}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={item.name}
-              className="h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover"
               onExhausted={() => setImgFailed(true)}
             />
-            <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-r from-black/25 to-transparent" />
           </div>
         ) : (
-          <div className="flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip flex items-center justify-center">
-            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="flex-shrink-0 w-[105px] sm:w-[120px] min-h-[158px] sm:min-h-[180px] bg-chip/70 border-r border-line/50 flex items-center justify-center">
+            <svg className="w-7 h-7 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
           </div>
@@ -408,7 +313,6 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
       onClick={onClick}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
-          // 阻止空格触发页面滚动（AggregatedCard 已是此写法，此处对齐）
           e.preventDefault();
           onClick();
         }

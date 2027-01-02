@@ -3,12 +3,22 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
 /**
- * 主题上下文：light / dark / system，持久化到 localStorage，默认 dark。
- * html 上的 .dark 类由 layout 中的内联脚本先行设置（避免首屏闪烁），此处负责后续切换。
+ * 主题上下文：light / dark / system，持久化到 localStorage，默认 system（跟随系统）。
+ * 只有用户手动切换后才写入偏好；html 上的 .dark 类由 layout 中的内联脚本先行设置（避免首屏闪烁）。
  */
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
 const STORAGE_KEY = 'libretv-theme';
+
+function readStoredTheme(): ThemeChoice {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  } catch {
+    /* 隐私模式等场景忽略 */
+  }
+  return 'system';
+}
 
 interface ThemeContextValue {
   theme: ThemeChoice;
@@ -17,7 +27,7 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'dark',
+  theme: 'system',
   resolved: 'dark',
   setTheme: () => {},
 });
@@ -37,18 +47,17 @@ function apply(choice: ThemeChoice): 'light' | 'dark' {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeChoice>('dark');
+  const [theme, setThemeState] = useState<ThemeChoice>('system');
   const [resolved, setResolved] = useState<'light' | 'dark'>('dark');
 
   useEffect(() => {
-    const stored = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
+    const stored = readStoredTheme();
     setThemeState(stored);
     setResolved(apply(stored));
 
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      const current = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
-      if (current === 'system') {
+      if (readStoredTheme() === 'system') {
         setResolved(apply('system'));
       }
     };
@@ -57,7 +66,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setTheme = useCallback((t: ThemeChoice) => {
-    localStorage.setItem(STORAGE_KEY, t);
+    try {
+      if (t === 'system') localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, t);
+    } catch {
+      /* 忽略 */
+    }
     setThemeState(t);
     setResolved(apply(t));
   }, []);
@@ -69,7 +83,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function ThemeToggle() {
   const { theme, resolved, setTheme } = useTheme();
   const next: ThemeChoice = theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light';
-  const label = theme === 'system' ? '跟随系统（当前深色）' : theme === 'dark' ? '深色' : '浅色';
+  const label =
+    theme === 'system'
+      ? `跟随系统（当前${resolved === 'dark' ? '深色' : '浅色'}）`
+      : theme === 'dark'
+        ? '深色'
+        : '浅色';
   const nextLabel = next === 'light' ? '浅色' : next === 'dark' ? '深色' : '跟随系统';
 
   return (
@@ -93,5 +112,42 @@ export function ThemeToggle() {
         </svg>
       )}
     </button>
+  );
+}
+
+/** 三选一主题分段控件（浅色 / 深色 / 跟随系统）：在菜单与移动端中比三态循环按钮更直观 */
+export function ThemeSegmentedControl() {
+  const { theme, setTheme } = useTheme();
+  const options: { value: ThemeChoice; label: string }[] = [
+    { value: 'light', label: '浅色' },
+    { value: 'dark', label: '深色' },
+    { value: 'system', label: '跟随系统' },
+  ];
+  return (
+    <div
+      role="radiogroup"
+      aria-label="外观主题"
+      className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs"
+    >
+      {options.map((opt) => {
+        const active = theme === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => setTheme(opt.value)}
+            className={
+              active
+                ? 'px-2.5 py-1 rounded-md bg-accent text-on-accent font-medium transition-colors'
+                : 'px-2.5 py-1 rounded-md text-muted hover:text-content transition-colors'
+            }
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }

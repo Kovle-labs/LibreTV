@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildImageCandidates, buildImageUrl } from './utils';
+import { buildImageCandidates, buildImageUrl, buildWatchUrl } from './utils';
 
 describe('buildImageUrl', () => {
   it('proxy 模式走查询串形式（路径形式会被 EdgeOne 等网关归一化破坏）', () => {
@@ -59,7 +59,17 @@ describe('buildImageCandidates', () => {
   });
 
   it('custom 模式为单一候选（模板错误显式暴露，不静默回退）', () => {
-    expect(buildImageCandidates(DOUBAN, 'custom', 'https://p.example.com/?u=')).toHaveLength(1);
     expect(buildImageCandidates(undefined, 'direct', '')).toEqual([]);
+    expect(buildImageCandidates(DOUBAN, 'custom', 'https://p.example.com/?u=')).toHaveLength(1);
+  });
+});
+
+describe('buildWatchUrl', () => {
+  it('携带大于 10 秒的播放位置并向下取整，过短位置不写入 URL', () => {
+    const withPos = buildWatchUrl({ sourceKey: 's1', vodId: '42', index: 3, position: 68.7 });
+    expect(withPos).toContain('position=68');
+
+    const shortPos = buildWatchUrl({ sourceKey: 's1', vodId: '42', index: 3, position: 5 });
+    expect(shortPos).not.toContain('position=');
   });
 });
