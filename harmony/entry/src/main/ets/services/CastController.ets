@@ -234,10 +234,12 @@ export class CastController {
       url.indexOf('.115cdn.') >= 0
     );
     const preferAirPlay = device.airplayUrl.length > 0 && isHls;
+    const needsAirPlayHttpsRelay = preferAirPlay && url.startsWith('https://');
 
     // 默认「电视直连」（mode === 'direct' 或 'auto'），
-    // 显式选择 'relay'、携带网盘自定义请求头或网盘 HTTPS 直链时均走手机本地中转（0 云流量，兼容不支持现代 TLS 的老电视）
-    if (mode === 'relay' || hasCustomHeaders || isPanHttps) {
+    // 显式选择 'relay'、携带网盘自定义请求头、网盘 HTTPS 直链或 AirPlay HTTPS HLS 时均走手机本地中转
+    // （0 云流量，兼顾老电视不支持现代 TLS 的问题）
+    if (mode === 'relay' || hasCustomHeaders || isPanHttps || needsAirPlayHttpsRelay) {
       try {
         const ip = await getLocalIpv4();
         if (ip.length === 0) {

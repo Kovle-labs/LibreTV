@@ -161,6 +161,38 @@ export function isPrivateLanUrl(url: string): boolean {
   }
 }
 
+/**
+ * 判断地址是否为公网 HLS（.m3u8）点播源，用于支持 AirPlay 1 的电视直接经手机本地 HLS 中继播放
+ * （0 云服务器流量、绕过海外服务器带宽瓶颈、支持原生 /scrub 拖动进度）。
+ * 排除回环、私网、本地域名、链路本地与非 http(s) 协议。
+ */
+export function isPublicHlsUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.replace(/^\[+|\]+$/g, '').toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.internal') ||
+      isPrivateLanUrl(url)
+    ) {
+      return false;
+    }
+    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+    if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+    if (/^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+    return parsed.pathname.toLowerCase().endsWith('.m3u8');
+  } catch {
+    return false;
+  }
+}
+
 /** 构造不经云端代理的直投目标信息（供局域网 IPTV 源直投兜底使用） */
 export function buildDirectCastTarget(url: string): CastPrepareResult {
   let pathname = '';
