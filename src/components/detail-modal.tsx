@@ -363,7 +363,7 @@ export function DetailModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-faint tabular-nums">
               {progress.total > 0 && progress.done < progress.total
-                ? `画质探测中 ${progress.done}/${progress.total}（不会打乱当前顺序）`
+                ? `画质探测中 ${progress.done}/${progress.total}`
                 : progress.best
                   ? `共 ${items.length} 个来源 · 最高 ${progress.best}`
                   : `共 ${items.length} 个来源`}

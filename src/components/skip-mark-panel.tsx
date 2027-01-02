@@ -12,7 +12,6 @@ import {
   withEndingTail,
   type ResolvedSegment,
   type SkipSegment,
-  type SkipSegmentType,
 } from '@/lib/skip-marks';
 import { cn, formatTime } from '@/lib/utils';
 import { useToast } from './toast';
@@ -47,8 +46,6 @@ interface PlayerClock {
   pause(): void;
   isPaused(): boolean;
 }
-
-const SEGMENT_TYPES: SkipSegmentType[] = ['opening', 'middle', 'ending'];
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -274,7 +271,7 @@ export function SkipMarkPanel({
       panelStyle={mobileMaxHeight ? { maxHeight: mobileMaxHeight } : undefined}
       footer={
         <div>
-          <p className="mb-1.5 text-[11px] text-muted">记录（会先暂停在当前画面）</p>
+          <p className="mb-1.5 text-[11px] text-muted">记录当前位置</p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -320,8 +317,7 @@ export function SkipMarkPanel({
             {clock.paused && <span className="ml-1 text-muted">· 已暂停</span>}
           </p>
           <p className="mt-1 text-[11px] text-muted">
-            已标记 {segments.length} 段 · 按剧名对本剧各集与同名资源生效 · 片尾记的是「距结尾多长」，
-            各集时长不一样也会各自倒算起点
+            已标记 {segments.length} 段 · 对本剧各集生效
           </p>
         </div>
         <label
@@ -423,7 +419,7 @@ export function SkipMarkPanel({
         </ul>
       )}
 
-      {/* 全局开关：只读展示（层级与本剧开关不同，改起来去设置里更不容易误解） */}
+      {/* 全局开关：只读展示 */}
       <div className="mt-3 rounded-lg border border-line bg-surface px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted">全局 · 自动跳过片段</span>
@@ -431,27 +427,7 @@ export function SkipMarkPanel({
             {autoSkipSegments ? '已开启' : '已关闭'}
           </span>
         </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted">
-          {autoSkipSegments
-            ? '命中片头/中段自动跳段，片尾结束本集（是否连播看「自动连播」）。'
-            : '命中片段只显示按钮，不自动跳。'}
-          影响所有剧，在「设置 → 偏好设置」修改。
-        </p>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-        <span>进度条色带：</span>
-        {SEGMENT_TYPES.map((t) => (
-          <span key={t} className="inline-flex items-center gap-1">
-            <span
-              aria-hidden
-              className="inline-block h-2 w-2 rounded-sm"
-              style={{ backgroundColor: SEGMENT_COLORS[t] }}
-            />
-            {SEGMENT_LABELS[t]}
-          </span>
-        ))}
-        <span className="w-full">跳过时播放器顶部会出现「撤销」，可回退刚跳过的那一次。</span>
+        <p className="mt-1 text-[11px] text-faint">可在「设置 → 播放与过滤」中修改</p>
       </div>
     </Drawer>
   );

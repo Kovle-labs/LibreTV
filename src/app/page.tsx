@@ -441,9 +441,7 @@ function HomeContent() {
             {failures.length > 0 && (
               <details className="mb-3 text-xs bg-chip rounded-lg px-3 py-2">
                 <summary className="cursor-pointer select-none text-muted">
-                  {isSearching
-                    ? `${failures.length} 个源暂时无响应（点击查看明细）`
-                    : `${failures.length} 个源请求失败，其余结果已正常展示（点击查看明细）`}
+                  {failures.length} 个源暂不可用
                 </summary>
                 <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
                   {failures.map((f) => (
@@ -458,15 +456,13 @@ function HomeContent() {
 
             {disabledSources.length > 0 && (
               <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {disabledSources.length} 个源因连续超时/失败已暂停参与搜索（临时停用的到期自动恢复，
-                长期停用的需在设置中手动恢复）：{disabledSources.map((key) => sourceName(key)).join('、')}
+                {disabledSources.length} 个源已暂停（可在设置中恢复）：{disabledSources.map((key) => sourceName(key)).join('、')}
               </div>
             )}
 
             {offSubscriptionSources.length > 0 && (
               <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {offSubscriptionSources.length} 个源所属的订阅已停用，未参与本次搜索（在设置 → 数据源订阅中可重新启用）：
-                {offSubscriptionSources.map((key) => sourceName(key)).join('、')}
+                {offSubscriptionSources.length} 个源所属订阅已停用：{offSubscriptionSources.map((key) => sourceName(key)).join('、')}
               </div>
             )}
 

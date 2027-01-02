@@ -225,17 +225,9 @@ export function PanSourceManager() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-lg border border-line bg-surface-subtle p-3 text-xs text-muted leading-relaxed">
-        <p className="font-medium text-content mb-1">零云服务器流量架构</p>
-        <p>
-          服务器仅负责搜盘、列目录、临时转存与换取直链；4K 视频流不经云服务器转发。Web 端支持在线 HLS
-          或一键拉起本地播放器（IINA / PotPlayer / Infuse / VidHub）播真 4K 原画。
-        </p>
-      </div>
-
       {/* 夸克网盘账号配置 */}
       <section className="space-y-3">
-        <SectionTitle title="夸克网盘账号（支持全站共享 / 仅自己用）" />
+        <SectionTitle title="夸克网盘账号" />
 
         {/* 全站共享状态条 */}
         <div className="rounded-md border border-line bg-surface px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
@@ -244,7 +236,6 @@ export function PanSourceManager() {
               <div className="text-emerald-400">
                 全站共享已开启：{quarkShared.nickname || '夸克共享账号'}
                 {quarkShared.isVip ? '（会员）' : ''}
-                <span className="text-faint ml-1.5">· 未填个人 Cookie 的用户将自动使用</span>
               </div>
               <button
                 type="button"
@@ -256,7 +247,7 @@ export function PanSourceManager() {
               </button>
             </>
           ) : (
-            <span className="text-faint">全站共享未开启（当前仅本机已填 Cookie 的用户可用）</span>
+            <span className="text-faint">全站共享未开启</span>
           )}
         </div>
 
@@ -270,7 +261,7 @@ export function PanSourceManager() {
               cookieScope === 'personal' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
             }`}
           >
-            仅自己用（存本机）
+            仅自己用
           </button>
           <button
             type="button"
@@ -280,7 +271,7 @@ export function PanSourceManager() {
               cookieScope === 'shared' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
             }`}
           >
-            全部人共享（存服务端）
+            全站共享
           </button>
         </div>
 
@@ -407,15 +398,13 @@ export function PanSourceManager() {
 
               <div className="flex items-center justify-between gap-3 pt-1 border-t border-line/60">
                 <div className="text-xs">
-                  <p className="text-content">Web 浏览器内直接播放（服务端代理 HLS）</p>
-                  <p className="text-[11px] text-faint">
-                    夸克 CDN 强校验 Cookie/CORS，开启后浏览器可直接播；小带宽云服务器可关闭以 0 流量（仅用外部播放器）
-                  </p>
+                  <p className="text-content">网页内直接播放</p>
+                  <p className="text-[11px] text-faint">关闭后仅使用外部播放器打开</p>
                 </div>
                 <Switch
                   checked={quarkAccount?.webProxyEnabled !== false}
                   onChange={(checked) => store.setPanAccount('quark', { webProxyEnabled: checked })}
-                  label="Web 浏览器内直接播放"
+                  label="网页内直接播放"
                 />
               </div>
             </div>
@@ -449,9 +438,7 @@ export function PanSourceManager() {
         </form>
 
         {store.panSearchSources.length === 0 ? (
-          <p className="text-xs text-faint py-2">
-            尚未配置盘搜源。添加后将在首页搜索时与点播源并行检索夸克 4K 资源。
-          </p>
+          <p className="text-xs text-faint py-2">尚未配置盘搜源</p>
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line overflow-hidden">
             {store.panSearchSources.map((src) => (

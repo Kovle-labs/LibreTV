@@ -527,10 +527,8 @@ function WatchContent() {
                     <p className="text-faint text-sm">请先在「设置 → 源管理 → 网盘源 (4K)」扫码登录或填写夸克网盘 Cookie</p>
                   ) : isPanMode && panStream ? (
                     <div className="space-y-3 max-w-md">
-                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链（无在线转码流）</p>
-                      <p className="text-xs text-faint">
-                        为避免消耗云服务器带宽与浏览器 MKV/杜比兼容问题，请使用本地播放器直接播原画：
-                      </p>
+                      <p className="text-sm text-content font-medium">已获取夸克 4K 原画直链</p>
+                      <p className="text-xs text-faint">请使用本地播放器直接打开原画：</p>
                       <div className="flex flex-wrap justify-center gap-2">
                         <a href={`iina://weblink?url=${encodeURIComponent(panStream.directUrl)}`} className="btn-primary btn-sm">
                           IINA 打开
@@ -580,7 +578,7 @@ function WatchContent() {
             {isPanMode && panStream && (
               <div className="mt-3 rounded-lg border border-line bg-surface-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="min-w-0">
-                  <span className="text-emerald-400 font-medium mr-2">夸克 4K · 零云流量</span>
+                  <span className="text-emerald-400 font-medium mr-2">夸克 4K</span>
                   <span className="text-muted truncate">{panStream.filename}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">

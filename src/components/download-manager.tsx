@@ -473,15 +473,13 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm text-content">经服务器中转下载</p>
-                <p className="text-xs text-faint mt-0.5 leading-relaxed">
-                  直连被跨域 / 防盗链 / 混合内容拦下时开启：整集流量经服务器转发，仅对之后开始的任务生效。
-                </p>
+                <p className="text-xs text-faint mt-0.5">直连失败时开启，仅对新任务生效</p>
               </div>
               <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
             </div>
-            <p className="text-[11px] text-faint leading-relaxed">
-              保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载，浏览器不回报是否已保存）'}
-              {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'}
+            <p className="text-[11px] text-faint">
+              保存方式：{capability === 'fs-access' ? '磁盘直写' : '浏览器下载'}
+              {chunkCache ? ' · 支持断点续传' : ''}
             </p>
           </div>
         </details>
