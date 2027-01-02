@@ -102,61 +102,29 @@ export class CastController {
         artist: '投屏到 ' + deviceName,
       };
       await session.setAVMetadata(metadata);
+      await session.activate();
       const playbackState: avSession.AVPlaybackState = {
         state: avSession.PlaybackState.PLAYBACK_STATE_PLAY,
         speed: 1.0,
-        position: {
-          elapsedTime: 0,
-          updateTime: Date.now(),
-        },
       };
-      await session.setAVPlaybackState(playbackState);
-      await session.activate();
+      session.setAVPlaybackState(playbackState).catch(() => {});
     } catch (e) {
       hilog.warn(0x0000, 'LibreTV', 'activateCastAvSession failed: %{public}s', errorMessage(e));
     }
   }
 
-  private async syncAvPlaybackState(
-    paused: boolean,
-    positionSec?: number,
-    durationSec?: number
-  ): Promise<void> {
+  private syncAvPlaybackState(paused: boolean): void {
     const session = this.castAvSession;
-    const device = this.activeDevice;
-    if (session === null || device === null) {
+    if (session === null || this.activeDevice === null) {
       return;
     }
-    try {
-      if (durationSec !== undefined && durationSec > 0) {
-        const nextDurMs = Math.floor(durationSec * 1000);
-        if (nextDurMs !== this.currentDurationMs) {
-          this.currentDurationMs = nextDurMs;
-          const metadata: avSession.AVMetadata = {
-            assetId: this.currentAssetId.length > 0 ? this.currentAssetId : 'libretv-cast',
-            title: this.currentTitle.length > 0 ? this.currentTitle : 'LibreTV 投屏',
-            artist: '投屏到 ' + device.name,
-            duration: nextDurMs,
-          };
-          await session.setAVMetadata(metadata);
-        }
-      }
-      const state: avSession.AVPlaybackState = {
-        state: paused
-          ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE
-          : avSession.PlaybackState.PLAYBACK_STATE_PLAY,
-        speed: paused ? 0.0 : 1.0,
-      };
-      if (positionSec !== undefined && positionSec >= 0) {
-        state.position = {
-          elapsedTime: Math.floor(positionSec * 1000),
-          updateTime: Date.now(),
-        };
-      }
-      await session.setAVPlaybackState(state);
-    } catch (e) {
-      // 状态同步失败不影响投屏
-    }
+    const state: avSession.AVPlaybackState = {
+      state: paused
+        ? avSession.PlaybackState.PLAYBACK_STATE_PAUSE
+        : avSession.PlaybackState.PLAYBACK_STATE_PLAY,
+      speed: paused ? 0.0 : 1.0,
+    };
+    session.setAVPlaybackState(state).catch(() => {});
   }
 
   private async releaseCastAvSession(): Promise<void> {
@@ -172,14 +140,6 @@ export class CastController {
       session.off('play');
       session.off('pause');
       session.off('stop');
-    } catch (e) {
-      // 忽略
-    }
-    try {
-      await session.setAVPlaybackState({
-        state: avSession.PlaybackState.PLAYBACK_STATE_STOP,
-        speed: 0.0,
-      });
     } catch (e) {
       // 忽略
     }
@@ -203,10 +163,7 @@ export class CastController {
         this.stopAirPlayHeartbeat();
         return;
       }
-      airplayGetPosition(device.airplayUrl, this.airplaySessionId).then((pos: CastPosition) => {
-        const paused = pos.state.toUpperCase() === 'PAUSED_PLAYBACK';
-        this.syncAvPlaybackState(paused, pos.position, pos.duration).catch(() => {});
-      }).catch(() => {});
+      airplayGetPosition(device.airplayUrl, this.airplaySessionId).catch(() => {});
     }, 10000);
   }
 
@@ -425,11 +382,13 @@ export class CastController {
       this.stopAirPlayHeartbeat();
     }
     if (usedRelay || preferAirPlay) {
-      await this.activateCastAvSession(sessionId, title, device.name);
-      await this.acquireBackgroundTask();
+      // 异步激活 AVSession 与后台保活，绝不阻塞 play() 返回给网页
+      this.activateCastAvSession(sessionId, title, device.name)
+        .then(() => this.acquireBackgroundTask())
+        .catch(() => {});
     } else {
-      await this.releaseCastAvSession();
-      await this.releaseBackgroundTask();
+      this.releaseCastAvSession().catch(() => {});
+      this.releaseBackgroundTask().catch(() => {});
     }
     return usedRelay ? 'relay' : 'direct';
   }
@@ -464,14 +423,10 @@ export class CastController {
     if (device === null) {
       throw new Error('当前没有正在投屏的设备');
     }
-    const pos = this.usingAirPlay && device.airplayUrl.length > 0
-      ? await airplayGetPosition(device.airplayUrl, this.airplaySessionId)
-      : await getDevicePosition(device);
-    if (this.castAvSession !== null) {
-      const paused = pos.state.toUpperCase() === 'PAUSED_PLAYBACK';
-      this.syncAvPlaybackState(paused, pos.position, pos.duration).catch(() => {});
+    if (this.usingAirPlay && device.airplayUrl.length > 0) {
+      return await airplayGetPosition(device.airplayUrl, this.airplaySessionId);
     }
-    return pos;
+    return await getDevicePosition(device);
   }
 
   async pause(): Promise<void> {
@@ -484,7 +439,7 @@ export class CastController {
     } else {
       await pauseDevice(device);
     }
-    await this.syncAvPlaybackState(true);
+    this.syncAvPlaybackState(true);
   }
 
   async resume(): Promise<void> {
@@ -497,7 +452,7 @@ export class CastController {
     } else {
       await resumeDevice(device);
     }
-    await this.syncAvPlaybackState(false);
+    this.syncAvPlaybackState(false);
   }
 
   async seek(seconds: number): Promise<void> {
@@ -510,7 +465,6 @@ export class CastController {
     } else {
       await seekDevice(device, seconds);
     }
-    await this.syncAvPlaybackState(false, seconds);
   }
 
   async getVolume(): Promise<CastVolume> {
