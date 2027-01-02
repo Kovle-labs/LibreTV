@@ -231,7 +231,14 @@ export function DetailModal({
     () => (detail ? getEpisodeLabels(detail.episodes, detail.episodeItems) : []),
     [detail]
   );
-  const longLabels = useMemo(() => hasLongEpisodeLabels(labels), [labels]);
+  const longLabels = useMemo(
+    () => hasLongEpisodeLabels(labels) || labels.some((l) => l.length > 5),
+    [labels]
+  );
+  const mediumLabels = useMemo(
+    () => !longLabels && labels.some((l) => l.length > 3),
+    [labels, longLabels]
+  );
 
   const visibleEpisodeIndices = useMemo(() => {
     if (!detail) return [];
@@ -322,10 +329,12 @@ export function DetailModal({
       resetScrollKey={`${groupKey}:${view}`}
       subheader={
         activeItem ? (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs text-faint shrink-0">来源</span>
-              <span className="text-xs font-medium text-content truncate">{activeItem.sourceName}</span>
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="text-xs text-faint shrink-0 whitespace-nowrap">来源</span>
+              <span className="text-xs font-semibold text-content truncate" title={activeItem.sourceName}>
+                {activeItem.sourceName}
+              </span>
               {activeItem.pan && (
                 <span className="tag bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
                   网盘 4K
@@ -336,6 +345,7 @@ export function DetailModal({
                   entry={qualities[activeQualityKey]}
                   loading={probing[activeQualityKey]}
                   onRetry={() => retry([activeItem])}
+                  className="shrink-0"
                 />
               )}
             </div>
@@ -343,7 +353,7 @@ export function DetailModal({
               <button
                 type="button"
                 className={cn(
-                  'shrink-0 inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                  'shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-all duration-150 active:scale-95',
                   view === 'sources'
                     ? 'border-accent bg-accent/15 text-accent'
                     : 'border-line bg-chip text-content hover:border-accent hover:text-accent'
@@ -358,7 +368,7 @@ export function DetailModal({
       }
     >
       {view === 'sources' && multi ? (
-        <div className="space-y-3">
+        <div key="sources-pane" className="space-y-3 animate-spring-pop">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-faint tabular-nums">
               {progress.total > 0 && progress.done < progress.total
@@ -482,7 +492,7 @@ export function DetailModal({
           )}
         </div>
       ) : (
-        <div className="space-y-4">
+        <div key="detail-pane" className="space-y-4 animate-page-enter">
           {loading && <LoadingState label="正在获取剧集信息..." />}
 
           {!loading && error && (
@@ -637,7 +647,11 @@ export function DetailModal({
                     <div
                       className={cn(
                         'grid gap-2',
-                        longLabels ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-4 sm:grid-cols-6'
+                        longLabels
+                          ? 'grid-cols-2 sm:grid-cols-3'
+                          : mediumLabels
+                            ? 'grid-cols-3 sm:grid-cols-4'
+                            : 'grid-cols-4 sm:grid-cols-6'
                       )}
                     >
                       {visibleEpisodeIndices.map((realIndex) => {

@@ -94,11 +94,13 @@ export function AggregatedCard({
   group,
   onOpen,
   sources,
+  index = 0,
 }: {
   group: AggregatedGroup;
   onOpen: (group: AggregatedGroup) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
+  index?: number;
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -131,10 +133,13 @@ export function AggregatedCard({
   const singleItem = multi ? undefined : group.items[0];
   const singleKey = singleItem && !group.isPan ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
 
+  const shouldStagger = index < 16;
+
   return (
     <div
       ref={inViewRef}
-      className="card h-full hover:border-accent/50 hover:shadow-md transition-all"
+      style={shouldStagger ? ({ '--stagger-i': index } as React.CSSProperties) : undefined}
+      className={cn('group card card-cinema h-full hover:border-accent/55', shouldStagger && 'stagger-enter')}
     >
       <div
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
@@ -156,7 +161,7 @@ export function AggregatedCard({
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={group.name}
-              className="absolute inset-0 h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
               onExhausted={() => setImgFailed(true)}
             />
             <div className="absolute inset-0 bg-gradient-to-r from-black/25 to-transparent" />
@@ -221,7 +226,7 @@ export function AggregatedCard({
                 </span>
               )}
               <svg
-                className="w-3.5 h-3.5 text-faint"
+                className="w-3.5 h-3.5 text-faint transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -298,16 +303,30 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
   );
 }
 
-/** 豆瓣推荐卡片（无来源徽章，点击直接搜索） */
-export function DoubanCard({ item, onClick }: { item: { title: string; cover: string; rating?: string }; onClick: () => void }) {
+/** 豆瓣推荐卡片（悬停景深上浮 + 封面慢缩放 + 播放引导微弹） */
+export function DoubanCard({
+  item,
+  index = 0,
+  onClick,
+}: {
+  item: { title: string; cover: string; rating?: string };
+  index?: number;
+  onClick: () => void;
+}) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
   useEffect(() => setImgFailed(false), [item.cover]);
 
+  const shouldStagger = index < 16;
+
   return (
     <div
-      className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      style={shouldStagger ? ({ '--stagger-i': index } as React.CSSProperties) : undefined}
+      className={cn(
+        'group card card-cinema cursor-pointer hover:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+        shouldStagger && 'stagger-enter'
+      )}
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -318,14 +337,14 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
         }
       }}
     >
-      <div className="relative aspect-[2/3] bg-chip">
+      <div className="relative aspect-[2/3] bg-chip overflow-hidden">
         {item.cover && !imgFailed ? (
           <SmartImage
             url={item.cover}
             mode={imageProxyMode}
             customProxy={customImageProxy}
             alt={item.title}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105"
             onExhausted={() => setImgFailed(true)}
           />
         ) : (
@@ -335,14 +354,32 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
             </svg>
           </div>
         )}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent opacity-60 group-hover:opacity-90 transition-opacity duration-300"
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+        >
+          <span className="w-9 h-9 rounded-full bg-white/90 text-slate-950 flex items-center justify-center shadow-lg scale-75 group-hover:scale-100 transition-transform duration-300 ease-[cubic-bezier(0.34,1.4,0.64,1)]">
+            <svg className="w-4 h-4 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+          </span>
+        </div>
         {item.rating && (
-          <span className={cn('absolute top-1.5 right-1.5 tag bg-black/70 text-rating font-medium')}>
+          <span
+            className={cn(
+              'absolute top-1.5 right-1.5 tag bg-black/65 backdrop-blur-md border border-white/10 text-rating font-semibold tabular-nums'
+            )}
+          >
             ★ {item.rating}
           </span>
         )}
       </div>
       <div className="p-2">
-        <div className="text-xs font-medium text-content truncate" title={item.title}>
+        <div className="text-xs font-medium text-content truncate group-hover:text-accent transition-colors" title={item.title}>
           {item.title}
         </div>
       </div>

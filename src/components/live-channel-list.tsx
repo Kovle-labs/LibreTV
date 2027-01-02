@@ -18,6 +18,7 @@ import {
 import { useLiveProbe, type ProbeResult } from './use-live-probe';
 import type { LiveChannel } from '@/lib/types';
 import { EmptyState } from './states';
+import { EqualizerBars, GlideTabs } from './motion';
 
 /**
  * 直播频道侧栏：全部/收藏/最近三个视图 + 分组折叠菜单 + 关键字搜索 + 排序。
@@ -315,28 +316,28 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
     useAppStore.getState().removeLiveRecent(url);
   }, []);
 
+  const viewTabs = useMemo(
+    () => [
+      { id: 'all' as View, label: `全部${channels.length ? ` ${channels.length}` : ''}` },
+      { id: 'fav' as View, label: `收藏${liveFavorites.length ? ` ${liveFavorites.length}` : ''}` },
+      { id: 'recent' as View, label: '最近' },
+    ],
+    [channels.length, liveFavorites.length]
+  );
+
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* 视图 tab */}
-      <div className="flex items-center gap-1 px-3 pt-2.5 pb-2 border-b border-line shrink-0">
-        {(
-          [
-            ['all', `全部${channels.length ? ` ${channels.length}` : ''}`],
-            ['fav', `收藏${liveFavorites.length ? ` ${liveFavorites.length}` : ''}`],
-            ['recent', '最近'],
-          ] as [View, string][]
-        ).map(([v, label]) => (
-          <button
-            key={v}
-            className={cn(
-              'px-2.5 py-1 rounded-md text-xs transition-colors',
-              view === v ? 'bg-accent/10 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover'
-            )}
-            onClick={() => setView(v)}
-          >
-            {label}
-          </button>
-        ))}
+      {/* 视图 tab：磁吸滑动胶囊 */}
+      <div className="px-3 pt-2.5 pb-2 border-b border-line shrink-0">
+        <GlideTabs
+          tabs={viewTabs}
+          value={view}
+          onChange={setView}
+          ariaLabel="频道视图"
+          size="sm"
+          fullWidth
+          variant="soft"
+        />
       </div>
 
       {/* 搜索 + 排序 */}
@@ -409,9 +410,19 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
           )
         )}
         {isProbing && probeProgress && (
-          <span className="text-[10px] text-faint whitespace-nowrap">
-            探测中 {formatProbeProgress(probeProgress)}
-          </span>
+          <div className="w-full space-y-1 pt-0.5">
+            <span className="block text-[10px] text-accent tabular-nums whitespace-nowrap">
+              探测中 {formatProbeProgress(probeProgress)}
+            </span>
+            <div className="h-1 rounded-full bg-chip overflow-hidden">
+              <div
+                className="h-full w-full stream-progress-bar rounded-full"
+                style={{
+                  transform: `scaleX(${probeProgress.total > 0 ? Math.max(0.06, probeProgress.done / probeProgress.total) : 0})`,
+                }}
+              />
+            </div>
+          </div>
         )}
         {probeHint && (
           <span className="text-[10px] text-faint">{probeHint}</span>
@@ -548,7 +559,10 @@ function GroupRow({
       onClick={onClick}
     >
       <svg
-        className={cn('w-3.5 h-3.5 shrink-0 text-muted transition-transform', expanded && 'rotate-90')}
+        className={cn(
+          'w-3.5 h-3.5 shrink-0 text-muted transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
+          expanded && 'rotate-90 text-accent'
+        )}
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -624,8 +638,8 @@ const ChannelRow = memo(function ChannelRow({
           键盘操作由外层列表容器的 ↑↓ 导航提供 */}
       <div
         className={cn(
-          'group flex items-center gap-2.5 px-2 py-2 rounded-md cursor-pointer transition-colors relative',
-          active ? 'bg-accent/10' : 'hover:bg-hover',
+          'group flex items-center gap-2.5 px-2 py-2 rounded-lg cursor-pointer transition-all duration-150 relative',
+          active ? 'bg-accent/15' : 'hover:bg-hover hover:translate-x-0.5',
           cursor && 'ring-1 ring-accent/70'
         )}
         onClick={() => onSelect(channel)}
@@ -660,9 +674,10 @@ const ChannelRow = memo(function ChannelRow({
                 title={probeTitle}
               />
             )}
-            <span className={cn('text-xs truncate', active ? 'text-accent font-medium' : 'text-content')}>
+            <span className={cn('text-xs truncate', active ? 'text-accent font-semibold' : 'text-content')}>
               {channel.name}
             </span>
+            {active && <EqualizerBars className="text-accent" />}
             {isHevc && (
               <span
                 className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10px] font-medium text-warning"

@@ -2,9 +2,15 @@
 
 import { useEffect, useRef, type RefObject } from 'react';
 
-/** 弹窗内可聚焦元素选择器 */
+/** 弹窗内可聚焦元素选择器（配合 tabIndex >= 0 过滤，排除 tabIndex=-1 的 listbox 选项） */
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getTabbableNodes(panel: HTMLElement): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+    (el) => el.tabIndex >= 0 && (el.getClientRects().length > 0 || el === document.activeElement)
+  );
+}
 
 /**
  * 弹窗焦点管理：打开时记忆来源并把焦点移入，Tab 在容器内循环（不逃逸到背景页面），
@@ -21,7 +27,7 @@ export function useFocusTrap(active: boolean, containerRef: RefObject<HTMLElemen
     restoreRef.current = document.activeElement as HTMLElement | null;
     const panel = containerRef.current;
     if (panel) {
-      const first = panel.querySelector<HTMLElement>(FOCUSABLE);
+      const first = getTabbableNodes(panel)[0];
       (first ?? panel).focus();
     }
     return () => {
@@ -36,9 +42,7 @@ export function useFocusTrap(active: boolean, containerRef: RefObject<HTMLElemen
       if (e.key !== 'Tab') return;
       const panel = containerRef.current;
       if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.getClientRects().length > 0 || el === document.activeElement
-      );
+      const nodes = getTabbableNodes(panel);
       if (nodes.length === 0) {
         e.preventDefault();
         panel.focus();

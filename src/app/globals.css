@@ -4,19 +4,20 @@
 
 /*
  * 语义化配色（RGB 三元组，供 Tailwind 以 <alpha-value> 注入透明度）：
- * 深色主题沿用旧版 LibreTV 配色；浅色主题为对应的白底变体。
+ * 3.0「曜石影院（Obsidian Cinema）」双主题配色：
+ * 深色主题为深海曜石底 + 霓虹青/玫瑰粉电影级微光；浅色主题为极简晨雾白底。
  */
 :root {
-  --c-page: 246 247 249;           /* #f6f7f9 */
+  --c-page: 244 246 251;           /* #f4f6fb */
   --c-surface: 255 255 255;        /* #ffffff */
   --c-surface-raised: 255 255 255;
   --c-card: 255 255 255;
-  --c-chip: 238 240 243;           /* #eef0f3 */
-  --c-hover: 233 236 240;          /* #e9ecf0 */
-  --c-line: 224 227 232;           /* #e0e3e8 */
-  --c-content: 26 26 26;           /* #1a1a1a */
-  --c-muted: 95 99 104;            /* #5f6368 */
-  --c-faint: 107 114 128;          /* #6b7280（原 #8a8f98 对白底仅 3.2:1，加深后达到 AA 4.5:1） */
+  --c-chip: 238 241 247;           /* #eef1f7 */
+  --c-hover: 229 234 243;          /* #e5eaf3 */
+  --c-line: 222 227 236;           /* #dee3ec */
+  --c-content: 15 23 42;           /* #0f172a */
+  --c-muted: 71 85 105;            /* #475569 */
+  --c-faint: 100 116 139;          /* #64748b（AA 达标） */
   --c-accent: 37 99 235;           /* blue-600 */
   --c-accent-hover: 29 78 216;     /* blue-700 */
   --c-on-accent: 255 255 255;      /* accent 实心底上的文字色 */
@@ -32,84 +33,130 @@
   --c-success-solid: 21 128 61;    /* green-700 */
   --c-warning-solid: 180 83 9;     /* amber-700 */
   --c-info-solid: 29 78 216;       /* blue-700 */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snap: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
+  --shadow-card-hover: 0 12px 28px rgba(15, 23, 42, 0.11);
   color-scheme: light;
 }
 
 .dark {
-  /* 旧版 LibreTV（backup-2025）赛博影视主题（整体调深一档）：深蓝黑底 + 霓虹蓝/粉点缀 */
-  --c-page: 11 16 26;              /* #0b101a 深蓝黑页面底色 */
-  --c-surface: 20 28 41;           /* #141c29 弹窗/抽屉底色 */
-  --c-surface-raised: 20 28 41;
-  --c-card: 13 20 31;              /* #0d141f 卡片底色 */
-  --c-chip: 22 32 46;              /* #16202e 卡片/输入框底色 */
-  --c-hover: 29 42 61;             /* #1d2a3d 悬停态（chip 提亮） */
-  --c-line: 34 48 69;              /* #223045 边框（近似旧版 rgba(0,204,255,.15) 观感） */
-  --c-content: 230 242 255;        /* #e6f2ff 蓝白主文本（--text-color） */
-  --c-muted: 133 153 178;          /* #8599b2 次级文本（--text-muted） */
-  --c-faint: 122 140 166;          /* #7a8ca6 三级文本（原 #6b7f99 在抽屉底色 #141c29 上仅 4.17:1，12px 小字不达标；提亮后 4.99:1） */
-  --c-accent: 0 184 230;           /* #00b8e6 霓虹蓝主色（--primary-color 调深一档） */
-  --c-accent-hover: 51 214 255;    /* #33d6ff 霓虹蓝浅变体（--primary-light） */
+  /* 3.0 曜石影院深色主题：更深邃的曜石蓝黑底 + 电影感霓虹青/玫瑰点缀 */
+  --c-page: 7 11 20;               /* #070b14 曜石底色 */
+  --c-surface: 16 24 40;           /* #101828 顶栏/弹窗底色 */
+  --c-surface-raised: 16 24 40;
+  --c-card: 13 20 34;              /* #0d1422 卡片底色 */
+  --c-chip: 23 34 54;              /* #172236 胶囊/输入框底色 */
+  --c-hover: 34 49 74;             /* #22314a 悬停态 */
+  --c-line: 36 52 78;              /* #24344e 细腻边框 */
+  --c-content: 235 243 255;        /* #ebf3ff 主文本 */
+  --c-muted: 147 167 196;          /* #93a7c4 次级文本 */
+  --c-faint: 126 146 176;          /* #7e92b0 三级文本（对比度 ≥ 4.8:1） */
+  --c-accent: 0 204 245;           /* #00ccf5 霓虹青主色 */
+  --c-accent-hover: 56 221 255;    /* #38ddff 霓虹青浅变体 */
   /* 霓虹蓝底亮度过高（对白字仅 2.35:1），暗色下实心底改用深色文字 */
-  --c-on-accent: 8 19 31;
-  /* 语义状态色（暗色主题取中等明度值，保证深蓝黑底上的对比度） */
-  --c-danger: 239 68 68;           /* red-500 */
-  --c-danger-hover: 248 113 113;   /* red-400 */
+  --c-on-accent: 6 19 31;
+  /* 语义状态色 */
+  --c-danger: 244 63 94;           /* rose-500 */
+  --c-danger-hover: 251 113 133;   /* rose-400 */
   --c-success: 34 197 94;          /* green-500 */
   --c-warning: 245 158 11;         /* amber-500 */
-  --c-info: 59 130 246;            /* blue-500 */
+  --c-info: 56 189 248;            /* sky-400 */
   --c-rating: 251 191 36;          /* amber-400 */
-  /* 实心状态底色（配白字）：与亮色一致取深档，避免琥珀/绿色底白字对比度不足 */
-  --c-danger-solid: 185 28 28;     /* red-700 */
-  --c-success-solid: 21 128 61;    /* green-700 */
-  --c-warning-solid: 180 83 9;     /* amber-700 */
-  --c-info-solid: 29 78 216;       /* blue-700 */
+  /* 实心状态底色（配白字） */
+  --c-danger-solid: 185 28 28;
+  --c-success-solid: 21 128 61;
+  --c-warning-solid: 180 83 9;
+  --c-info-solid: 29 78 216;
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 16px 36px rgba(0, 0, 0, 0.48), 0 0 24px rgba(0, 204, 245, 0.12);
   color-scheme: dark;
 }
 
 html,
 body {
   @apply bg-page text-content antialiased;
+  transition: background-color 260ms ease, color 220ms ease;
 }
 
-/* 暗色主题：模拟旧版 .page-bg 的深蓝黑纵向渐变 */
+/* 暗色主题：深海曜石纵向纵深渐变 */
 .dark body {
-  background: linear-gradient(180deg, rgb(11 16 26), rgb(20 28 41)) fixed;
+  background: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(0, 204, 245, 0.08), transparent 60%),
+    linear-gradient(180deg, rgb(7 11 20), rgb(14 22 36)) fixed;
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
 @layer components {
   .card {
-    @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200 active:scale-[0.985];
+    @apply bg-card border border-line rounded-xl overflow-hidden;
+    box-shadow: var(--shadow-card);
+    transition:
+      transform 260ms var(--ease-spring),
+      border-color 220ms ease,
+      box-shadow 260ms var(--ease-spring),
+      background-color 200ms ease;
   }
+  .card:active {
+    transform: scale(0.985);
+  }
+  .card-cinema:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--shadow-card-hover);
+  }
+  .card-cinema:active {
+    transform: translateY(-1px) scale(0.985);
+  }
+
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-all duration-150 active:scale-[0.96] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100;
-    /* 统一焦点环：键盘用户可见，与 .input 同一规格 */
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap;
+    transition:
+      transform 180ms var(--ease-spring),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      box-shadow 200ms ease,
+      filter 160ms ease;
+    @apply active:scale-[0.96] disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100;
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40;
   }
   .btn-primary {
     @apply btn bg-accent text-on-accent hover:bg-accent-hover;
+    box-shadow: 0 4px 14px rgb(var(--c-accent) / 0.25);
+  }
+  .btn-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgb(var(--c-accent) / 0.34);
   }
   .btn-ghost {
     @apply btn bg-chip text-muted hover:bg-hover hover:text-content border border-line;
   }
   .input {
-    @apply bg-chip border border-line rounded-md px-3 py-2 text-sm text-content placeholder:text-faint;
-    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:border-accent;
+    @apply bg-chip border border-line rounded-lg px-3 py-2 text-sm text-content placeholder:text-faint;
+    transition: border-color 180ms ease, box-shadow 200ms ease, background-color 180ms ease;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 focus-visible:border-accent;
   }
   .tag {
-    @apply inline-flex items-center text-xs px-1.5 py-0.5 rounded-full;
+    @apply inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0;
   }
-  /* 小尺寸按钮：定义在 .btn-* 之后，确保尺寸覆盖生效（与 .btn-primary / .btn-ghost 组合使用） */
+  /* 小尺寸按钮：定义在 .btn-* 之后，确保尺寸覆盖生效 */
   .btn-sm {
-    @apply btn px-2.5 py-1 text-xs;
+    @apply btn px-2.5 py-1 text-xs rounded-lg;
   }
   /* 胶囊控件（筛选、分类标签）：统一内边距与圆角 */
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-all duration-150 active:scale-95;
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] whitespace-nowrap;
+    transition: transform 160ms var(--ease-snap), background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+    @apply active:scale-95;
+  }
+  /* 毛玻璃导航/浮层 */
+  .glass-surface {
+    background: rgb(var(--c-surface) / 0.8);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
   }
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
@@ -117,6 +164,13 @@ body {
   }
   .scrollbar-thin::-webkit-scrollbar-thumb {
     @apply bg-line rounded-full;
+  }
+  /* 正在播放律动音柱：放在 components 层，保证 hidden / sm:inline-flex 等工具类可正常覆盖 display */
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1.5px;
+    height: 10px;
   }
 }
 
@@ -129,17 +183,68 @@ body {
 .episode-active {
   background: rgb(var(--c-accent)) !important;
   border-color: rgb(var(--c-accent)) !important;
-  /* 暗色下霓虹蓝底对白字对比度不足，统一用 on-accent（亮色白 / 暗色深） */
   color: rgb(var(--c-on-accent)) !important;
+  box-shadow: 0 4px 12px rgb(var(--c-accent) / 0.3);
 }
 
-/* 品牌渐变字（沿用旧版 LibreTV 的霓虹蓝→霓虹粉） */
+/* 品牌渐变字（霓虹青 → 晴空蓝 → 玫瑰粉） */
 .brand-gradient {
-  background: linear-gradient(to right, #00ccff, #ff3c78);
+  background: linear-gradient(95deg, #00ccf5 0%, #60a5fa 52%, #ff3c78 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
   color: transparent;
+}
+
+/* 磁吸滑动胶囊容器与指示器 */
+.glide-indicator {
+  transition:
+    transform 280ms var(--ease-spring),
+    width 280ms var(--ease-spring),
+    opacity 180ms ease;
+}
+
+/* 阶梯错峰卡片入场动画：使用 backwards 避免结束后锁定 transform 覆盖 hover 上浮 */
+@keyframes stagger-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.stagger-enter {
+  animation: stagger-pop 320ms var(--ease-spring) backwards;
+  animation-delay: calc(var(--stagger-i, 0) * 22ms);
+}
+
+/* 正在播放律动音柱：使用静态高度 + GPU scaleY，开启减少动态效果时仍保持可见 */
+@keyframes eq-bounce {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+.eq-bars > span {
+  width: 2px;
+  border-radius: 9999px;
+  background: currentColor;
+  transform-origin: bottom;
+  animation: eq-bounce 900ms ease-in-out infinite;
+}
+.eq-bars > span:nth-child(1) { height: 7px; }
+.eq-bars > span:nth-child(2) { height: 10px; animation-delay: 200ms; }
+.eq-bars > span:nth-child(3) { height: 8px; animation-delay: 400ms; }
+
+/* 影院氛围光（仅暗色模式生效，柔和漫射光晕弱化播放框生硬黑边） */
+.player-ambient-stage {
+  transition: box-shadow 500ms ease;
+}
+.dark .player-ambient-stage.ambient-on {
+  box-shadow:
+    0 0 0 1px rgba(0, 204, 245, 0.22),
+    0 18px 54px rgba(0, 184, 230, 0.2),
+    0 10px 38px rgba(255, 60, 120, 0.13);
 }
 
 /* LIVE 呼吸红点（直播页标识） */
@@ -152,7 +257,7 @@ body {
 }
 @keyframes live-breathe {
   0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
-  50% { opacity: 0.55; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+  50% { opacity: 0.55; box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
 }
 
 /* 投屏面板动效：柔和淡入上滑 + 雷达扫描脉冲 */
@@ -161,7 +266,7 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 .animate-cast-fade-in {
-  animation: cast-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: cast-fade-in 240ms var(--ease-spring) both;
 }
 
 @keyframes cast-radar {
@@ -170,6 +275,21 @@ body {
 }
 .cast-radar-ring {
   animation: cast-radar 1.6s cubic-bezier(0, 0.2, 0.8, 1) infinite;
+}
+
+/* 弹层/提示弹性入场 */
+@keyframes spring-pop-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.animate-spring-pop {
+  animation: spring-pop-in 260ms var(--ease-spring) both;
 }
 
 /* 页面路由切换进入动效：柔和淡入 + 轻微上移，不加 forwards 以免动画结束后残留 transform 影响 sticky/fixed */
@@ -184,12 +304,45 @@ body {
   }
 }
 .animate-page-enter {
-  animation: page-enter 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: page-enter 260ms var(--ease-spring);
 }
+
+/* 详情抽屉内左右水平滑移子视图 */
+.subview-track {
+  display: flex;
+  width: 200%;
+  transition: transform 300ms var(--ease-spring);
+}
+
+/* 直播/搜索流式进度条光影 */
+@keyframes stream-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.stream-progress-bar {
+  background: linear-gradient(90deg, rgb(var(--c-accent)), #ff3c78, rgb(var(--c-accent)));
+  background-size: 200% 100%;
+  transform-origin: left center;
+  animation: stream-shimmer 2.2s linear infinite;
+  transition: transform 320ms var(--ease-spring), opacity 300ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-page-enter,
-  .animate-cast-fade-in {
-    animation: none;
+  .animate-cast-fade-in,
+  .animate-spring-pop,
+  .stagger-enter,
+  .eq-bars > span,
+  .live-dot,
+  .cast-radar-ring,
+  .stream-progress-bar {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -197,10 +350,6 @@ body {
  * iOS Safari 在聚焦字号小于 16px 的输入框时会强制放大整页，
  * 且放大后不会自动缩回（页面表现为"错位"）。
  * 表单控件在触屏窄屏统一提到 16px；桌面端保持原字号。
- *
- * 断点取 640px 而不是 767px：本项目其余响应式都以 Tailwind 的 sm(640px) 为界，
- * 用 767 会让 640–767 这段（大手机横屏、小平板竖屏）落到「桌面版式 + 手机字号」的
- * 混搭区间。640px 与 Tailwind 的 max-sm 变体取值一致，等价于 max-sm。
  */
 @media (max-width: 640px) and (pointer: coarse) {
   input,
@@ -212,7 +361,6 @@ body {
 
 /*
  * 触屏设备：放大可点区域，避免 12px 小字按钮/图标在手机上难以点中。
- * 只作用在粗指针（手指）环境，不影响桌面鼠标操作精度。
  */
 @media (pointer: coarse) {
   .btn-sm {
@@ -224,15 +372,9 @@ body {
 }
 
 /*
- * 播放器控制条在窄屏没有多余横向空间：
- * 上/下集控件会把右侧的「网页全屏」「全屏」挤出可视区（手机上表现为图标显示不全）。
- * 只在窄于 640px 时收起这两个控件——手机横屏、平板仍有空间，可以保留。
- * 切集在任何情况下都还能用播放器下方的按钮。
+ * 播放器控制条在窄屏没有多余横向空间：收起次要控件保证全屏按钮完整可见。
  */
 @media (max-width: 640px) {
-  /* 竖屏空间只够放「播放 + 时间 + 设置 + 网页全屏 + 全屏」：
-     音量交给系统按键，截图与画中画在手机上很少用，一并收起，
-     保证最右侧的全屏按钮完整可见 */
   .art-control-prev-episode,
   .art-control-next-episode,
   .art-control-volume,
@@ -241,13 +383,11 @@ body {
     display: none !important;
   }
 
-  /* 00:04 / 01:26:30 这种长文本占宽最多，缩字号再收紧内边距 */
   .art-control-time {
     font-size: 11px;
     padding: 0 2px;
   }
 
-  /* 默认每个图标 46px，竖屏下收到 40px —— 省出的宽度正好让最后一个全屏按钮不贴边 */
   .art-control-playAndPause,
   .art-control-setting,
   .art-control-fullscreenWeb,

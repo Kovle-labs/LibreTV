@@ -1264,7 +1264,7 @@ export function PlayerShell({
       {!error && skipPrompt && (
         <button
           type="button"
-          className="absolute bottom-16 left-1/2 -translate-x-1/2 z-10 rounded-full bg-black/70 px-4 py-2 text-sm text-white transition-colors hover:bg-black/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="absolute bottom-16 right-4 sm:right-5 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/75 backdrop-blur-md border border-accent/50 px-4 py-2 text-xs sm:text-sm font-medium text-white shadow-xl animate-spring-pop transition-all hover:bg-black/90 hover:border-accent active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           onClick={() => {
             if (skipPrompt.type === 'ending') {
               finishBySkip(skipPrompt);
@@ -1310,23 +1310,25 @@ export function PlayerShell({
         </div>
       )}
       {(hint || undoSkip) && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1.5 text-sm text-white animate-fade-in">
-          {/* 撤销窗口比普通提示长：hint 已淡出时仍要让用户知道刚才跳过了什么 */}
-          <span className="pointer-events-none">
-            {hint || (undoSkip ? `已跳过${SEGMENT_LABELS[undoSkip.segment.type]}` : '')}
-          </span>
-          {undoSkip && (
-            <button
-              type="button"
-              className="pointer-events-auto shrink-0 rounded-full bg-white/20 px-2 py-0.5 text-xs font-medium transition-colors hover:bg-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              onClick={undoLastSkip}
-            >
-              撤销
-            </button>
-          )}
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-10 pointer-events-none">
+          <div className="flex items-center gap-2 rounded-full bg-black/75 backdrop-blur-md border border-white/15 px-3.5 py-1.5 text-sm text-white shadow-lg animate-spring-pop whitespace-nowrap">
+            {/* 撤销窗口比普通提示长：hint 已淡出时仍要让用户知道刚才跳过了什么 */}
+            <span className="pointer-events-none">
+              {hint || (undoSkip ? `已跳过${SEGMENT_LABELS[undoSkip.segment.type]}` : '')}
+            </span>
+            {undoSkip && (
+              <button
+                type="button"
+                className="pointer-events-auto shrink-0 rounded-full bg-white/20 px-2 py-0.5 text-xs font-medium transition-colors hover:bg-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                onClick={undoLastSkip}
+              >
+                撤销
+              </button>
+            )}
+          </div>
         </div>
       )}
-      {autoplayNext && !error && (
+      {autoplayNext && !error && !skipPrompt && (
         <div className="absolute bottom-16 right-3 text-[10px] text-muted bg-black/50 px-2 py-0.5 rounded pointer-events-none">
           自动连播已开启
         </div>

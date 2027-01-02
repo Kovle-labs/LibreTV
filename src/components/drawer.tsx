@@ -15,8 +15,8 @@ import { Icon } from './icon';
  *   抽屉以外的区域照常可见可点（播放页要一边看画面一边标记，遮罩会挡住画面）。
  */
 
-/** 退出过渡时长，需与下方 duration-200 保持一致 */
-const EXIT_MS = 200;
+/** 退出过渡时长，需与下方 duration-300 保持一致 */
+const EXIT_MS = 300;
 /** 把手下滑多少 CSS px 判定为「要关闭」（小于该值松手回弹） */
 const DRAG_CLOSE_PX = 64;
 
@@ -93,11 +93,16 @@ export function Drawer({
       return () => cancelAnimationFrame(raf);
     }
     setEntered(false);
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const delay = reduced ? 0 : EXIT_MS;
     const timer = setTimeout(() => {
+      if (panelRef.current) panelRef.current.style.transform = '';
       setMounted(false);
       restoreFocusRef.current?.focus?.();
       restoreFocusRef.current = null;
-    }, EXIT_MS);
+    }, delay);
     return () => clearTimeout(timer);
   }, [open, modal]);
 
@@ -195,12 +200,9 @@ export function Drawer({
       panel.style.transform = '';
       return;
     }
-    // 先按把手位置滑出屏幕，动画结束后清掉内联 transform 并走正常关闭流程
+    // 从当前拖拽位置直接过渡滑出，并立刻触发 onClose 与遮罩淡出共用一次退出周期（减少动态效果下 0ms 卸载）
     panel.style.transform = 'translateY(100%)';
-    window.setTimeout(() => {
-      if (panelRef.current) panelRef.current.style.transform = '';
-      onClose();
-    }, EXIT_MS);
+    onClose();
   };
 
   if (!mounted || typeof document === 'undefined') return null;
@@ -211,7 +213,7 @@ export function Drawer({
       {modal && (
         <div
           className={cn(
-            'absolute inset-0 bg-black/60 transition-opacity duration-200',
+            'absolute inset-0 bg-black/55 backdrop-blur-[3px] transition-opacity duration-300',
             entered ? 'opacity-100' : 'opacity-0'
           )}
           onClick={closeOnOverlay ? onClose : undefined}
@@ -225,22 +227,21 @@ export function Drawer({
         aria-label={title}
         tabIndex={-1}
         className={cn(
-          'absolute right-0 top-0 h-full w-full bg-surface-raised border-l border-line flex flex-col outline-none',
-          'transition-transform duration-200 ease-out',
+          'absolute right-0 top-0 h-full w-full bg-surface-raised border-l border-line flex flex-col outline-none shadow-2xl',
+          'lg:top-2 lg:right-2 lg:bottom-2 lg:h-[calc(100%-1rem)] lg:rounded-2xl lg:border',
+          'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
           width,
-          !modal && 'pointer-events-auto shadow-2xl',
+          !modal && 'pointer-events-auto glass-surface',
           // 小屏底部抽屉：占下半屏、贴底、顶部圆角，留出上半屏给画面
           mobileSheet &&
-            'max-lg:inset-x-0 max-lg:top-auto max-lg:bottom-0 max-lg:h-auto max-lg:max-h-[60vh] max-lg:max-w-none max-lg:rounded-t-xl max-lg:border-t max-lg:border-l-0 max-lg:pb-[env(safe-area-inset-bottom)]',
+            'max-lg:inset-x-0 max-lg:top-auto max-lg:bottom-0 max-lg:h-auto max-lg:max-h-[60vh] max-lg:max-w-none max-lg:rounded-t-2xl max-lg:border-t max-lg:border-l-0 max-lg:pb-[env(safe-area-inset-bottom)]',
           /* 近全屏底部面板：单列设置项在手机上需要完整高度可用。
-             高度取父容器的 92%（父级 fixed inset-0，高度是确定的），不用 dvh：
-             部分 Android 内嵌 WebView（实测华为 WebView 114）把 dvh 解析为 0，
-             面板会塌成 0 高——只剩遮罩，设置内容整块不可见。 */
+             高度取父容器的 92%（父级 fixed inset-0，高度是确定的），不用 dvh */
           mobileFull &&
-            'max-lg:inset-x-0 max-lg:top-auto max-lg:bottom-0 max-lg:h-[92%] max-lg:max-h-[92%] max-lg:max-w-none max-lg:rounded-t-xl max-lg:border-t max-lg:border-l-0 max-lg:pb-[env(safe-area-inset-bottom)]',
+            'max-lg:inset-x-0 max-lg:top-auto max-lg:bottom-0 max-lg:h-[92%] max-lg:max-h-[92%] max-lg:max-w-none max-lg:rounded-t-2xl max-lg:border-t max-lg:border-l-0 max-lg:pb-[env(safe-area-inset-bottom)]',
           entered
             ? 'translate-x-0 max-lg:translate-y-0'
-            : cn('translate-x-full', (mobileSheet || mobileFull) && 'max-lg:translate-x-0 max-lg:translate-y-full')
+            : cn('translate-x-[104%]', (mobileSheet || mobileFull) && 'max-lg:translate-x-0 max-lg:translate-y-full')
         )}
         style={panelStyle}
       >
@@ -258,10 +259,12 @@ export function Drawer({
             <span className="h-1 w-10 rounded-full bg-line" />
           </div>
         )}
-        <div className="shrink-0 px-4 py-2.5 border-b border-line flex items-center justify-between">
-          <h2 className="font-semibold text-content">{title}</h2>
+        <div className="shrink-0 px-4 py-3 border-b border-line flex items-center justify-between gap-2">
+          <h2 className="font-semibold text-content min-w-0 flex-1 truncate" title={title}>
+            {title}
+          </h2>
           <button
-            className="p-1.5 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+            className="shrink-0 p-1.5 rounded-lg text-muted hover:text-content hover:bg-hover transition-colors"
             onClick={onClose}
             aria-label="关闭"
           >

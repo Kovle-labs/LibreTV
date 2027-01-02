@@ -14,59 +14,127 @@ import {
 } from '@/lib/douban-categories';
 import { mergeRecommendationPages, nextRecommendationOffset, RECOMMEND_PAGE_SIZE } from '@/lib/recommendation-pages';
 import { DoubanCard } from './video-card';
+import { GlideTabs, type GlideTabItem } from './motion';
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
-/** 首页推荐区：数据源由设置决定（豆瓣热门 / Bangumi 新番放送 / 影视热榜），二选一展示 */
+type RecommendSource = 'douban' | 'bangumi' | 'hot-list';
+
+const RECOMMEND_SOURCE_TABS: GlideTabItem<RecommendSource>[] = [
+  { id: 'douban', label: '豆瓣热门' },
+  { id: 'bangumi', label: '新番放送' },
+  { id: 'hot-list', label: '影视热榜' },
+];
+
+const DOUBAN_TYPE_TABS: GlideTabItem<'movie' | 'tv'>[] = [
+  { id: 'movie', label: '电影' },
+  { id: 'tv', label: '剧集' },
+];
+
+/**
+ * 首页推荐区：
+ * - 推荐数据源切换器留在共同父级，切换三大源时不卸载 GlideTabs，
+ *   保留键盘焦点与磁吸胶囊的连续滑动过渡。
+ */
 export function RecommendSection({ onPick }: { onPick: (title: string) => void }) {
   const doubanEnabled = useAppStore((s) => s.doubanEnabled);
   const recommendSource = useAppStore((s) => s.recommendSource);
+  const rawCategories = useAppStore((s) => s.doubanCategories);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+
+  const categories = useMemo(() => normalizeDoubanCategories(rawCategories), [rawCategories]);
+  const [doubanType, setDoubanType] = useState<'movie' | 'tv'>(categories[0]?.type ?? 'movie');
 
   if (!doubanEnabled) return null;
-  if (recommendSource === 'bangumi') return <BangumiView onPick={onPick} />;
-  if (recommendSource === 'hot-list') return <HotListView onPick={onPick} />;
-  return <DoubanView onPick={onPick} />;
+
+  const showDoubanTypeTabs = recommendSource === 'douban' && categories.length === 0;
+
+  return (
+    <section aria-label="影视推荐">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <GlideTabs
+          tabs={RECOMMEND_SOURCE_TABS}
+          value={recommendSource}
+          onChange={(next) => updateSettings({ recommendSource: next })}
+          ariaLabel="推荐数据源"
+          size="sm"
+        />
+        {showDoubanTypeTabs && (
+          <GlideTabs
+            tabs={DOUBAN_TYPE_TABS}
+            value={doubanType}
+            onChange={setDoubanType}
+            ariaLabel="影片类型"
+            size="sm"
+          />
+        )}
+      </div>
+
+      {recommendSource === 'bangumi' ? (
+        <BangumiView onPick={onPick} />
+      ) : recommendSource === 'hot-list' ? (
+        <HotListView onPick={onPick} />
+      ) : (
+        <DoubanView onPick={onPick} categories={categories} type={doubanType} />
+      )}
+    </section>
+  );
 }
 
 /**
  * 豆瓣推荐：影视切换 + 标签筛选；设置里配置了自定义栏目时改为按栏目切换。
- * 首批 50 条，滚动接近列表末尾时获取下一批真实数据；分类之间隔离缓存。
- * 空页/完全重复页停止；下一页失败时保留现有卡片，用户可以重试。
  */
-function DoubanView({ onPick }: { onPick: (title: string) => void }) {
-  const rawCategories = useAppStore((s) => s.doubanCategories);
-  // 编辑中的空名称/空标签条目不会进入首页；填完即自动生效
-  const categories = useMemo(() => normalizeDoubanCategories(rawCategories), [rawCategories]);
+function DoubanView({
+  onPick,
+  categories,
+  type,
+}: {
+  onPick: (title: string) => void;
+  categories: DoubanCategory[];
+  type: 'movie' | 'tv';
+}) {
   const custom = categories.length > 0;
   const first = categories[0];
   const [activeId, setActiveId] = useState<string | null>(first?.id ?? null);
-  const [type, setType] = useState<'movie' | 'tv'>(first?.type ?? 'movie');
   const [tag, setTag] = useState(first?.tag ?? '热门');
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
-  // 设置里增删/重排栏目后，保证当前选中项仍然有效（失效则回到第一个）
+  // 切换电影/剧集时回到「热门」标签
+  const prevTypeRef = useRef(type);
+  useEffect(() => {
+    if (!custom && prevTypeRef.current !== type) {
+      prevTypeRef.current = type;
+      setTag('热门');
+    }
+  }, [type, custom]);
+
   useEffect(() => {
     if (!custom) {
       if (activeId !== null) setActiveId(null);
       return;
     }
     if (!categories.some((c) => c.id === activeId)) {
-      const next = categories[0];
-      setActiveId(next.id);
-      setType(next.type);
-      setTag(next.tag);
+      setActiveId(categories[0].id);
     }
   }, [custom, categories, activeId]);
 
+  // 自定义栏目模式下直接从当前命中栏目派生 type 与 tag，避免切换推荐源后父子状态脱节
+  const activeCategory = custom
+    ? (categories.find((c) => c.id === activeId) ?? categories[0])
+    : null;
+  const effectiveType = activeCategory ? activeCategory.type : type;
+  const effectiveTag = activeCategory ? activeCategory.tag : tag;
+
   const query = useInfiniteQuery({
-    queryKey: ['douban-scroll', type, tag, RECOMMEND_PAGE_SIZE],
+    queryKey: ['douban-scroll', effectiveType, effectiveTag, RECOMMEND_PAGE_SIZE],
     initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => api.douban(type, tag, pageParam, RECOMMEND_PAGE_SIZE, signal),
+    queryFn: ({ pageParam, signal }) =>
+      api.douban(effectiveType, effectiveTag, pageParam, RECOMMEND_PAGE_SIZE, signal),
     getNextPageParam: (last, pages, offset) => nextRecommendationOffset(last, pages, offset),
     retry: false,
   });
 
-  const tags = type === 'movie' ? MOVIE_TAGS : TV_TAGS;
+  const tags = effectiveType === 'movie' ? MOVIE_TAGS : TV_TAGS;
   const items = useMemo(() => mergeRecommendationPages(query.data?.pages ?? []), [query.data]);
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = query;
 
@@ -78,66 +146,29 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
     }, { rootMargin: '600px 0px' });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetching, isFetchNextPageError, fetchNextPage, type, tag]);
-
-  const switchType = (t: 'movie' | 'tv') => {
-    if (t === type) return;
-    setType(t);
-    setTag('热门');
-  };
+  }, [hasNextPage, isFetching, isFetchNextPageError, fetchNextPage, effectiveType, effectiveTag]);
 
   const selectCategory = (c: DoubanCategory) => {
     if (c.id === activeId) return;
     setActiveId(c.id);
-    setType(c.type);
-    setTag(c.tag);
   };
 
   return (
-    <section aria-label="影视推荐">
-      {!custom && (
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <div className="flex bg-chip rounded-lg p-0.5">
-              <TypeButton active={type === 'movie'} onClick={() => switchType('movie')}>
-                电影
-              </TypeButton>
-              <TypeButton active={type === 'tv'} onClick={() => switchType('tv')}>
-                剧集
-              </TypeButton>
-            </div>
-          </div>
-        </div>
-      )}
-
+    <div>
       {custom ? (
         <div className="flex flex-wrap gap-1.5 mb-4">
           {categories.map((c) => (
-            <button
-              key={c.id}
-              className={cn(
-                'px-2.5 py-1 rounded-full text-xs transition-colors',
-                c.id === activeId ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
-              )}
-              onClick={() => selectCategory(c)}
-            >
+            <ChipButton key={c.id} active={c.id === activeId} onClick={() => selectCategory(c)}>
               {c.name}
-            </button>
+            </ChipButton>
           ))}
         </div>
       ) : (
         <div className="flex flex-wrap gap-1.5 mb-4">
           {tags.map((t) => (
-            <button
-              key={t}
-              className={cn(
-                'px-2.5 py-1 rounded-full text-xs transition-colors',
-                t === tag ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
-              )}
-              onClick={() => setTag(t)}
-            >
+            <ChipButton key={t} active={t === tag} onClick={() => setTag(t)}>
               {t}
-            </button>
+            </ChipButton>
           ))}
         </div>
       )}
@@ -152,9 +183,12 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
       ) : items.length === 0 ? (
         <p className="text-center text-sm text-faint py-8">该分类暂无推荐内容</p>
       ) : (
-        <div data-recommendation-grid className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-          {items.map((item) => (
-            <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
+        <div
+          data-recommendation-grid
+          className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 sm:gap-3"
+        >
+          {items.map((item, idx) => (
+            <DoubanCard key={item.id} item={item} index={idx} onClick={() => onPick(item.title)} />
           ))}
         </div>
       )}
@@ -174,7 +208,7 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -195,7 +229,7 @@ function BangumiView({ onPick }: { onPick: (title: string) => void }) {
   }
 
   return (
-    <section aria-label="新番放送推荐">
+    <div>
       <div className="flex flex-wrap gap-1.5 mb-4">
         <ChipButton active={weekday === 'all'} onClick={() => setWeekday('all')}>
           全部
@@ -212,13 +246,13 @@ function BangumiView({ onPick }: { onPick: (title: string) => void }) {
       ) : query.isLoading ? (
         <GridSkeleton />
       ) : (
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-          {items.map((item) => (
-            <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 sm:gap-3">
+          {items.map((item, idx) => (
+            <DoubanCard key={item.id} item={item} index={idx} onClick={() => onPick(item.title)} />
           ))}
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -243,7 +277,7 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
   const items = query.data?.items ?? [];
 
   return (
-    <section aria-label="影视榜单推荐">
+    <div>
       <div className="flex flex-wrap gap-1.5 mb-4">
         {HOT_LISTS.map((l) => (
           <ChipButton key={l.id} active={listId === l.id} onClick={() => setListId(l.id)}>
@@ -257,22 +291,22 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
       ) : query.isLoading ? (
         <GridSkeleton />
       ) : (
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-          {items.map((item) => (
-            <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 sm:gap-3">
+          {items.map((item, idx) => (
+            <DoubanCard key={item.id} item={item} index={idx} onClick={() => onPick(item.title)} />
           ))}
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
 function GridSkeleton() {
   return (
-    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 sm:gap-3">
       {Array.from({ length: 16 }).map((_, i) => (
         <div key={i}>
-          <div className="aspect-[2/3] rounded-lg bg-chip animate-pulse" />
+          <div className="aspect-[2/3] rounded-xl bg-chip animate-pulse" />
           <div className="h-3 mt-2 rounded bg-chip animate-pulse" />
         </div>
       ))}
@@ -283,23 +317,14 @@ function GridSkeleton() {
 function ChipButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
+      type="button"
       className={cn(
-        'px-2.5 py-1 rounded-full text-xs transition-colors',
-        active ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+        'px-3 py-1 rounded-full text-xs border transition-all duration-150 active:scale-95',
+        active
+          ? 'bg-accent text-on-accent border-transparent font-semibold shadow-sm'
+          : 'bg-chip/80 text-muted border-line hover:text-content hover:bg-hover'
       )}
       onClick={onClick}
-    >
-      {children}
-    </button>
-  );
-}
-
-function TypeButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      className={cn('px-3.5 py-1.5 rounded-md text-sm transition-colors', active ? 'bg-accent text-on-accent' : 'text-muted hover:text-content')}
-      onClick={onClick}
-      aria-pressed={active}
     >
       {children}
     </button>

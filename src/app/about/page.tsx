@@ -19,6 +19,7 @@ export default function AboutPage() {
         <section>
           <h2 className="text-base font-semibold text-content mb-2.5">快捷键</h2>
           <ul className="text-sm text-muted space-y-1.5 list-disc list-inside">
+            <li><code className="text-accent">⌘K</code> / <code className="text-accent">Ctrl + K</code> 打开全局快捷命令与搜索面板</li>
             <li><code className="text-accent">空格</code> 播放 / 暂停</li>
             <li><code className="text-accent">←</code> / <code className="text-accent">→</code> 快退 / 快进 5 秒</li>
             <li><code className="text-accent">↑</code> / <code className="text-accent">↓</code> 音量调节</li>

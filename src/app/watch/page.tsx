@@ -29,6 +29,7 @@ import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
+import { EqualizerBars } from '@/components/motion';
 import { CastButton } from '@/components/cast-button';
 import { AirPlayButton } from '@/components/airplay-button';
 import { INITIAL_AIRPLAY_STATE, type AirPlayState } from '@/lib/airplay';
@@ -171,7 +172,14 @@ function WatchContent() {
     () => getEpisodeLabels(episodes, episodeItems),
     [episodes, episodeItems]
   );
-  const longEpisodeLabels = useMemo(() => hasLongEpisodeLabels(episodeLabels), [episodeLabels]);
+  const longEpisodeLabels = useMemo(
+    () => hasLongEpisodeLabels(episodeLabels) || episodeLabels.some((l) => l.length > 5),
+    [episodeLabels]
+  );
+  const mediumEpisodeLabels = useMemo(
+    () => !longEpisodeLabels && episodeLabels.some((l) => l.length > 3),
+    [episodeLabels, longEpisodeLabels]
+  );
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
 
   const currentIndex = useMemo(() => {
@@ -449,12 +457,12 @@ function WatchContent() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
+      <header className="sticky top-0 z-40 glass-surface border-b border-line">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center gap-1.5 sm:gap-3">
           <BackButton />
           <HomeButton />
-          <div className="min-w-0">
-            <h1 className="text-sm font-medium text-content truncate">{videoTitle}</h1>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-sm font-semibold text-content truncate">{videoTitle}</h1>
             <p className="text-xs text-faint truncate">
               {isPanMode ? '夸克网盘 4K' : source?.name}
               {episodes.length > 0 &&
@@ -523,9 +531,15 @@ function WatchContent() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           <div className="min-w-0">
-            <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
+            <div
+              ref={playerFrameRef}
+              className={cn(
+                'aspect-video bg-black rounded-xl overflow-hidden player-ambient-stage',
+                store.ambientGlow && 'ambient-on'
+              )}
+            >
               {currentUrl ? (
                 <PlayerShell
                   url={currentUrl}
@@ -705,7 +719,7 @@ function WatchContent() {
                 下一集
               </button>
               <button
-                className={cn('btn-ghost btn-sm', skipPanelOpen && 'bg-chip text-content')}
+                className={cn('btn-ghost btn-sm', skipPanelOpen && 'border-accent/60 bg-accent/10 text-accent')}
                 aria-expanded={skipPanelOpen}
                 aria-haspopup="dialog"
                 onClick={() => setSkipPanelOpen((v) => !v)}
@@ -719,6 +733,23 @@ function WatchContent() {
                 {markedCount > 0 && skipMark?.enabled === false && (
                   <span className="ml-1 inline-block size-1.5 rounded-full bg-faint" aria-label="本剧跳过已关闭" />
                 )}
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  'hidden dark:inline-flex btn-ghost btn-sm',
+                  store.ambientGlow && 'border-accent/45 bg-accent/10 text-accent'
+                )}
+                aria-pressed={store.ambientGlow}
+                title="暗色模式下在播放器边缘呈现柔和影院氛围光"
+                onClick={() => {
+                  const next = !store.ambientGlow;
+                  store.updateSettings({ ambientGlow: next });
+                  toast(next ? '影院氛围光已开启' : '影院氛围光已关闭', 'info');
+                }}
+              >
+                <Icon name="sparkles" className="w-3.5 h-3.5" />
+                氛围光
               </button>
               <label className="flex items-center gap-1.5 text-xs text-muted ml-auto cursor-pointer">
                 <input
@@ -753,7 +784,7 @@ function WatchContent() {
           </div>
 
           {/* 剧集侧栏 */}
-          <aside className="min-w-0 bg-surface-raised rounded-lg p-3 h-fit">
+          <aside className="min-w-0 bg-card border border-line rounded-xl p-3.5 h-fit shadow-sm">
             <div className="flex items-center justify-between gap-2 mb-2.5">
               <h2 className="text-sm font-semibold text-content">
                 剧集列表{episodes.length > 0 && `（${episodes.length}）`}
@@ -783,10 +814,12 @@ function WatchContent() {
             ) : (
               <div
                 className={cn(
-                  'grid gap-1.5 max-h-[65vh] overflow-y-auto scrollbar-thin pr-1',
+                  'grid gap-2 max-h-[65vh] overflow-y-auto scrollbar-thin pr-1',
                   longEpisodeLabels
                     ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-2'
-                    : 'grid-cols-6 sm:grid-cols-8 lg:grid-cols-4'
+                    : mediumEpisodeLabels
+                      ? 'grid-cols-3 sm:grid-cols-5 lg:grid-cols-3'
+                      : 'grid-cols-5 sm:grid-cols-7 lg:grid-cols-4'
                 )}
               >
                 {orderedEpisodes.map((realIndex) => (
@@ -795,6 +828,7 @@ function WatchContent() {
                     index={realIndex}
                     label={episodeLabels[realIndex] ?? String(realIndex + 1)}
                     active={realIndex === currentIndex}
+                    dense={!longEpisodeLabels && !mediumEpisodeLabels}
                     onClick={() => goEpisode(realIndex)}
                   />
                 ))}
@@ -826,11 +860,13 @@ function EpisodeButton({
   index,
   label,
   active,
+  dense,
   onClick,
 }: {
   index: number;
   label: string;
   active: boolean;
+  dense?: boolean;
   onClick: () => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -842,11 +878,15 @@ function EpisodeButton({
   return (
     <button
       ref={ref}
-      className={cn('btn btn-sm !px-1.5 text-center truncate', active ? 'episode-active' : 'btn-ghost')}
+      className={cn(
+        'btn btn-sm !px-2 !gap-1 text-center truncate tabular-nums',
+        active ? 'episode-active' : 'btn-ghost hover:-translate-y-0.5'
+      )}
       title={episodeTooltip(label, index)}
       onClick={onClick}
     >
-      {label}
+      {active && <EqualizerBars className={dense ? 'hidden sm:inline-flex' : undefined} />}
+      <span className="truncate">{label}</span>
     </button>
   );
 }

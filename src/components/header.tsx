@@ -1,29 +1,46 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { ThemeToggle } from './theme';
-import { SourceManagerDrawer } from './source-manager';
-import { HistoryPanel } from './history-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import {
+  GlideNav,
+  requestOpenCommandPalette,
+  requestOpenHistory,
+  requestOpenSettings,
+  subscribeSettingsOpen,
+  type GlideNavItem,
+} from './motion';
 import { cn } from '@/lib/utils';
+
+type NavKey = 'home' | 'live' | 'about';
+
+const NAV_ITEMS: GlideNavItem<NavKey>[] = [
+  { id: 'home', label: '点播', href: '/' },
+  { id: 'live', label: '直播', href: '/live', dot: 'live' },
+  { id: 'about', label: '关于', href: '/about' },
+];
 
 /**
  * 全站导航：
- * - 桌面端（sm+）：单行顶栏（Logo、点播、直播、关于、主题、历史、下载、设置）；
- * - 移动端（<sm）：精简顶栏（Logo + 下载 + 主题）+ 固定底部标签栏（点播 / 直播 / 历史 / 设置），
- *   全部单手拇指一键直达，彻底取消挡住搜索框的顶部折叠汉堡菜单。
+ * - 桌面端（sm+）：毛玻璃单行顶栏（Logo、保留原生 Link 的磁吸滑块导航、⌘K 快捷面板入口、主题、历史、下载、设置）；
+ * - 移动端（<sm）：精简毛玻璃顶栏（Logo + 历史 + 下载 + 主题）+ 固定底部标签栏（点播 / 直播 / 设置）。
  */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchHistory = useSearchHistory(query);
+
+  useEffect(() => subscribeSettingsOpen(setSettingsOpen), []);
+
+  const activeNav: NavKey =
+    pathname === '/live' ? 'live' : pathname === '/about' ? 'about' : 'home';
 
   const submitSearch = (text: string) => {
     const q = text.trim().slice(0, 100);
@@ -40,13 +57,22 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
+      <header className="sticky top-0 z-40 glass-surface border-b border-line">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
-          <Link href="/" aria-label="LibreTV 首页" className="flex items-center gap-2 shrink-0">
+          <Link
+            href="/"
+            aria-label="LibreTV 首页"
+            className="flex items-center gap-2 shrink-0 transition-transform duration-150 active:scale-95"
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg" />
-            <span className="sm:hidden text-sm font-semibold text-content">LibreTV</span>
+            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg shadow-sm" />
+            <span className="text-sm font-bold tracking-tight brand-gradient">LibreTV</span>
           </Link>
+
+          {/* 桌面端主导航：原生 Link + 磁吸滑动指示胶囊 */}
+          <div className="hidden sm:flex items-center ml-1">
+            <GlideNav items={NAV_ITEMS} value={activeNav} ariaLabel="主导航" />
+          </div>
 
           {showSearch && (
             <form
@@ -100,32 +126,36 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           {/* 窄屏占位 */}
           <div className="flex-1 sm:hidden" />
 
-          {/* 桌面 / 平板：完整导航 */}
-          <nav className="hidden sm:flex items-center gap-1 ml-auto">
-            <HeaderLink href="/" active={pathname === '/'}>
-              点播
-            </HeaderLink>
-            <HeaderLink href="/live" active={pathname === '/live'}>
-              直播
-            </HeaderLink>
-            <HeaderLink href="/about" active={pathname === '/about'}>
-              关于
-            </HeaderLink>
+          {/* 桌面 / 平板：快捷命令入口 + 工具图标 */}
+          <nav className="hidden sm:flex items-center gap-1 ml-auto" aria-label="快捷工具">
+            <button
+              type="button"
+              onClick={requestOpenCommandPalette}
+              title="全局快捷命令与搜索 (⌘K / Ctrl+K)"
+              aria-label="打开快捷命令面板"
+              className="inline-flex items-center gap-2 h-8 px-2.5 mr-1 rounded-lg bg-chip/90 border border-line text-xs text-faint hover:text-content hover:border-accent/60 hover:bg-hover transition-all duration-150"
+            >
+              <Icon name="search" className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline whitespace-nowrap">搜片 / 跳转</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-surface-raised border border-line text-muted">
+                ⌘K
+              </kbd>
+            </button>
             <ThemeToggle />
-            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
+            <IconButton label="观看历史" onClick={requestOpenHistory}>
               <Icon name="clock" />
             </IconButton>
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
-            <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
+            <IconButton label="设置" onClick={requestOpenSettings}>
               <Icon name="gear" />
             </IconButton>
           </nav>
 
           {/* 手机顶栏：露出观看历史、下载与主题快捷入口 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
-            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
+            <IconButton label="观看历史" onClick={requestOpenHistory}>
               <Icon name="clock" />
             </IconButton>
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
@@ -139,7 +169,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
       {/* 手机底部固定标签栏：点播 / 直播 / 设置 */}
       <nav
         aria-label="底部导航"
-        className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-line bg-surface/95 backdrop-blur pb-[env(safe-area-inset-bottom)]"
+        className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-line glass-surface pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-3 h-14">
           <BottomTabLink href="/" icon="home" active={pathname === '/' && !settingsOpen}>
@@ -151,30 +181,13 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <BottomTabAction
             icon="gear"
             active={settingsOpen}
-            onClick={() => setSettingsOpen(true)}
+            onClick={requestOpenSettings}
           >
             设置
           </BottomTabAction>
         </div>
       </nav>
-
-      <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </>
-  );
-}
-
-function HeaderLink({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
-  return (
-    <Link
-      href={href}
-      className={cn(
-        'px-2.5 py-1.5 rounded-md text-sm transition-colors',
-        active ? 'text-content bg-hover' : 'text-muted hover:text-content'
-      )}
-    >
-      {children}
-    </Link>
   );
 }
 
@@ -191,7 +204,7 @@ function IconButton({
 }) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="p-2 rounded-lg text-muted hover:text-content hover:bg-hover transition-all duration-150 hover:-translate-y-0.5 active:scale-95"
       title={label}
       aria-label={label}
       aria-expanded={expanded}
@@ -217,8 +230,8 @@ function BottomTabLink({
     <Link
       href={href}
       className={cn(
-        'flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors',
-        active ? 'text-accent font-medium' : 'text-muted hover:text-content'
+        'flex flex-col items-center justify-center gap-0.5 text-[11px] transition-all duration-150 active:scale-95',
+        active ? 'text-accent font-semibold' : 'text-muted hover:text-content'
       )}
     >
       <Icon name={icon} className="w-5 h-5" />
@@ -243,8 +256,8 @@ function BottomTabAction({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors',
-        active ? 'text-accent font-medium' : 'text-muted hover:text-content'
+        'flex flex-col items-center justify-center gap-0.5 text-[11px] transition-all duration-150 active:scale-95',
+        active ? 'text-accent font-semibold' : 'text-muted hover:text-content'
       )}
     >
       <Icon name={icon} className="w-5 h-5" />

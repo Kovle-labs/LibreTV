@@ -5,6 +5,7 @@ import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
+import { GlideTabs } from './motion';
 import { ThemeSegmentedControl } from './theme';
 import { LiveSourceManager } from './live-source-manager';
 import { PanSourceManager } from './pan-source-manager';
@@ -154,7 +155,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
   );
 }
 
-/** 一级/二级导航条（role=tablist，左右方向键切换） */
+/** 一级/二级导航条：复用全局磁吸滑动胶囊选项卡 */
 function TabRow<T extends string>({
   tabs,
   value,
@@ -168,53 +169,16 @@ function TabRow<T extends string>({
   variant: 'primary' | 'secondary';
   ariaLabel: string;
 }) {
-  const move = (dir: 1 | -1) => {
-    const idx = tabs.findIndex((t) => t.id === value);
-    onChange(tabs[(idx + dir + tabs.length) % tabs.length].id);
-  };
   return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={cn('flex w-full gap-1', variant === 'primary' && 'p-0.5 bg-chip rounded-lg')}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          move(1);
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          move(-1);
-        }
-      }}
-    >
-      {tabs.map((t) => {
-        const active = t.id === value;
-        return (
-          <button
-            key={t.id}
-            role="tab"
-            aria-selected={active}
-            className={cn(
-              // 两级导航都等宽撑满一行（原先二级按内容宽度、超宽才横滚，与一级不一致）
-              'flex-1 min-w-0 inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md transition-colors',
-              variant === 'primary'
-                ? cn(
-                    'px-2 py-1.5 text-xs',
-                    active ? 'bg-surface-raised text-accent font-medium shadow-sm' : 'text-muted hover:text-content'
-                  )
-                : cn(
-                    'px-2.5 py-1 text-xs',
-                    active ? 'bg-accent/10 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover'
-                  )
-            )}
-            onClick={() => onChange(t.id)}
-          >
-            {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
-            {t.label}
-          </button>
-        );
-      })}
-    </div>
+    <GlideTabs
+      tabs={tabs}
+      value={value}
+      onChange={onChange}
+      ariaLabel={ariaLabel}
+      size="sm"
+      fullWidth
+      variant={variant === 'primary' ? 'pill' : 'soft'}
+    />
   );
 }
 
@@ -607,6 +571,12 @@ function PlaybackPanel() {
           description="控制栏隐藏时在画面底部保留进度线"
           checked={store.miniProgressBar}
           onChange={(v) => store.updateSettings({ miniProgressBar: v })}
+        />
+        <ToggleRow
+          label="影院氛围光"
+          description="暗色模式下在播放器四周呈现柔和漫射光晕"
+          checked={store.ambientGlow}
+          onChange={(v) => store.updateSettings({ ambientGlow: v })}
         />
       </div>
 
