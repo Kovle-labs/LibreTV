@@ -223,10 +223,10 @@ export function CastButton({
     ): Promise<CastPrepareResult> => {
       if (useDirectPan) {
         const lowerName = (directFilename || targetUrl).toLowerCase();
-        // 电视支持 AirPlay 1（原生支持 HLS）且有夸克 HLS 源、原画又不是电视原生直通的 MP4 时：
-        // 走手机本地 HLS 中继 → AirPlay 1（0 云服务器流量，避开 YunOS 等电视 DLNA 不认 MKV 的问题）
-        const isDirectMp4 = lowerName.endsWith('.mp4') || lowerName.endsWith('.m4v');
-        if (deviceSupportsAirplay && fallbackCastUrl && !isDirectMp4) {
+        // 电视支持 AirPlay 1（原生支持 HLS）且有夸克 HLS 源时：
+        // 无论原画是 MKV 还是高码率 MP4，均走手机本地 HLS 中继 → AirPlay 1
+        // （0 云服务器流量，随网页画质自由选 4K/2K/1080P，兼容老电视解码能力）
+        if (deviceSupportsAirplay && fallbackCastUrl) {
           return {
             castUrl: fallbackCastUrl,
             format: 'mp4',

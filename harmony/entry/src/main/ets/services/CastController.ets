@@ -121,11 +121,18 @@ export class CastController {
     let usedRelay = false;
     const hasCustomHeaders = headers !== undefined && Object.keys(headers).length > 0;
     const isHls = contentType.toLowerCase().indexOf('mpegurl') >= 0 || url.toLowerCase().indexOf('.m3u8') >= 0;
+    const isPanHttps = url.startsWith('https://') && (
+      url.indexOf('.quark.cn') >= 0 ||
+      url.indexOf('.uc.cn') >= 0 ||
+      url.indexOf('.ucweb.com') >= 0 ||
+      url.indexOf('.115.com') >= 0 ||
+      url.indexOf('.115cdn.') >= 0
+    );
     const preferAirPlay = device.airplayUrl.length > 0 && isHls;
 
     // 默认「电视直连」（mode === 'direct' 或 'auto'），
-    // 显式选择 'relay'、携带网盘自定义请求头（Cookie/UA/Referer）或走 AirPlay 本地 HLS 中继时启动手机中转（0 云流量）
-    if (mode === 'relay' || hasCustomHeaders) {
+    // 显式选择 'relay'、携带网盘自定义请求头或网盘 HTTPS 直链时均走手机本地中转（0 云流量，兼容不支持现代 TLS 的老电视）
+    if (mode === 'relay' || hasCustomHeaders || isPanHttps) {
       try {
         const ip = await getLocalIpv4();
         if (ip.length === 0) {
