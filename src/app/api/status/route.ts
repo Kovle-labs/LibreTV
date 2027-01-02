@@ -15,6 +15,14 @@ export async function GET(req: Request) {
   const passwordRequired = isPasswordConfigured();
   const verified = passwordRequired && sessionFromCookieHeader(req.headers.get('cookie'));
 
+  const rawPanShared = getSharedPanSummary();
+  // 未登录访客仅返回是否配置了共享账号，不暴露账号昵称与会员状态（M1）
+  const panShared = verified
+    ? rawPanShared
+    : Object.fromEntries(
+        Object.entries(rawPanShared).map(([k, v]) => [k, { configured: Boolean(v?.configured) }])
+      );
+
   return NextResponse.json({
     passwordRequired,
     verified,
@@ -29,7 +37,7 @@ export async function GET(req: Request) {
     // 部署者通过 DEFAULT_PAN_SOURCES 预置的网盘搜索源（如 PanSou）
     defaultPanSources: getEnvPanSources(),
     // 全站共享网盘账号状态摘要（绝不返回 Cookie 原文）
-    panShared: getSharedPanSummary(),
+    panShared,
     // 部署者通过 DEFAULT_RECOMMEND_SOURCE 指定的首页推荐数据源默认值（未配置时为 null）
     defaultRecommendSource: getEnvRecommendSource() ?? null,
     // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时为 null）

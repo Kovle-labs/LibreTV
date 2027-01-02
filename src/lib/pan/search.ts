@@ -23,9 +23,9 @@ interface RawPanRecord {
 }
 
 function detectProviderFromUrl(url: string): PanProvider | null {
-  if (/pan\.quark\.cn\/s\/[a-zA-Z0-9]+/i.test(url)) return 'quark';
-  if (/drive\.uc\.cn\/s\/[a-zA-Z0-9]+/i.test(url)) return 'uc';
-  if (/(?:115|anxia|115cdn)\.com\/s\/[a-zA-Z0-9]+/i.test(url)) return '115';
+  if (/^https:\/\/pan\.quark\.cn\/s\/[a-zA-Z0-9]+/i.test(url)) return 'quark';
+  if (/^https:\/\/drive\.uc\.cn\/s\/[a-zA-Z0-9]+/i.test(url)) return 'uc';
+  if (/^https:\/\/(?:115|anxia|115cdn)\.com\/s\/[a-zA-Z0-9]+/i.test(url)) return '115';
   return null;
 }
 

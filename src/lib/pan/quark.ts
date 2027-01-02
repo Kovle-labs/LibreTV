@@ -31,10 +31,10 @@ interface QuarkShareFileItem {
   updated_at?: number;
 }
 
-/** 从夸克分享链接解析出 pwdId 和可选提取码 */
+/** 从夸克分享链接解析出 pwdId 和可选提取码（锚定官方域名，防止伪造路径） */
 export function parseQuarkShareUrl(rawUrl: string): { pwdId: string; passcode?: string } | null {
   const trimmed = (rawUrl || '').trim();
-  const match = trimmed.match(/pan\.quark\.cn\/s\/([a-zA-Z0-9]+)/i);
+  const match = trimmed.match(/^https:\/\/pan\.quark\.cn\/s\/([a-zA-Z0-9]+)/i);
   if (!match) return null;
   let passcode: string | undefined;
   try {
@@ -145,7 +145,11 @@ async function cleanupOverflowFiles(
   keepFid: string,
   maxFiles: number
 ): Promise<void> {
-  const limit = Math.max(1, Math.min(100, maxFiles));
+  // 严格校验整数上限，防止 NaN / 非法值导致 kept < NaN 恒 false 从而误删全部文件
+  const limit =
+    typeof maxFiles === 'number' && Number.isInteger(maxFiles) && maxFiles >= 1 && maxFiles <= 100
+      ? maxFiles
+      : DEFAULT_MAX_TEMP_FILES;
   const items = await listDirFiles(cookie, tempDirFid);
   const filesOnly = items.filter((it) => !it.dir);
   if (filesOnly.length <= limit) return;
@@ -306,15 +310,21 @@ export const quarkDriver: PanDriver = {
     const cleaned = (cookie || '').trim();
     if (!cleaned) throw new Error('请先在设置中填写夸克网盘 Cookie');
 
-    const tempDirName = (opts?.tempDirName || DEFAULT_TEMP_DIR).trim() || DEFAULT_TEMP_DIR;
-    const maxTempFiles = opts?.maxTempFiles ?? DEFAULT_MAX_TEMP_FILES;
+    // 强制固定临时目录为 LibreTV_Temp，严禁信任客户端传入目录名（防止误删账号其他根目录）
+    const tempDirName = DEFAULT_TEMP_DIR;
+    const rawMax = opts?.maxTempFiles;
+    const maxTempFiles =
+      typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 100
+        ? rawMax
+        : DEFAULT_MAX_TEMP_FILES;
 
-    // 1. 确保临时目录存在，并检查是否已存在同名同大小文件（幂等复用）
+    // 1. 确保临时目录存在，并检查是否已存在同名且同体积文件（幂等复用，必须校验 size）
     const tempDirFid = await ensureTempDir(cleaned, tempDirName);
     const existingList = await listDirFiles(cleaned, tempDirFid);
-    const matched = existingList.find(
-      (it) => !it.dir && it.file_name === file.filename && (!file.size || it.size === file.size)
-    );
+    const matched =
+      typeof file.size === 'number' && file.size > 0
+        ? existingList.find((it) => !it.dir && it.file_name === file.filename && it.size === file.size)
+        : undefined;
 
     let savedFid: string;
     if (matched) {

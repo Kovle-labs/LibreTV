@@ -61,7 +61,10 @@ export async function DELETE(req: Request) {
   if (guarded) return guarded;
 
   const sp = new URL(req.url).searchParams;
-  const provider = (sp.get('provider') as PanProvider) || 'quark';
+  const provider = (sp.get('provider') || 'quark') as PanProvider;
+  if (!getPanDriver(provider)) {
+    return NextResponse.json({ error: `暂不支持该网盘类型：${provider}` }, { status: 400 });
+  }
   clearSharedPanCookie(provider);
   return NextResponse.json(
     { ok: true, panShared: getSharedPanSummary() },

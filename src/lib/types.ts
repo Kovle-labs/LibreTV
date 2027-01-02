@@ -309,8 +309,10 @@ export interface PanStreamResult {
   hlsUrl?: string;
   /** 带短时会话 token 的站内代理 HLS 地址（解决夸克 CDN 412 / CORS，仅 Web 代理开启时使用） */
   proxyHlsUrl?: string;
-  /** 原画直链必需的请求头（User-Agent / Cookie / Referer） */
+  /** 原画直链必需的请求头（全站共享模式下不含 Cookie，防止凭据泄露） */
   headers: Record<string, string>;
+  /** 本次换流使用的是个人本机 Cookie 还是全站共享 Cookie */
+  cookieSource?: 'personal' | 'shared';
   /** 预估过期时间戳（ms） */
   expiresAt: number;
 }

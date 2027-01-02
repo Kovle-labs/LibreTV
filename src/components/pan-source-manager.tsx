@@ -37,8 +37,16 @@ export function PanSourceManager() {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [qrStatus, setQrStatus] = useState<'idle' | 'waiting' | 'scanned' | 'expired'>('idle');
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollInFlightRef = useRef(false);
+  const pollGenRef = useRef(0);
+  const cookieScopeRef = useRef(cookieScope);
+  const maxTempFilesRef = useRef(maxTempFiles);
+  cookieScopeRef.current = cookieScope;
+  maxTempFilesRef.current = maxTempFiles;
 
   const stopQrPoll = () => {
+    pollGenRef.current += 1;
+    pollInFlightRef.current = false;
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -56,17 +64,24 @@ export function PanSourceManager() {
 
   const startQrLogin = async () => {
     stopQrPoll();
+    const gen = pollGenRef.current;
     setQrLoading(true);
+    setQrToken('');
+    setQrDataUrl('');
     setQrStatus('idle');
     try {
       const started = await api.panQrStart('quark');
+      if (gen !== pollGenRef.current) return;
       setQrToken(started.token);
       setQrDataUrl(started.qrDataUrl);
       setQrStatus('waiting');
 
       pollTimerRef.current = setInterval(async () => {
+        if (pollInFlightRef.current || gen !== pollGenRef.current) return;
+        pollInFlightRef.current = true;
         try {
           const poll = await api.panQrPoll(started.token, 'quark');
+          if (gen !== pollGenRef.current) return;
           if (poll.status === 'waiting') {
             setQrStatus('waiting');
           } else if (poll.status === 'scanned') {
@@ -76,12 +91,13 @@ export function PanSourceManager() {
             setQrStatus('expired');
           } else if (poll.status === 'confirmed') {
             stopQrPoll();
-            const parsedMax = Math.max(1, Math.min(100, parseInt(maxTempFiles, 10) || 10));
+            const parsedMax = Math.max(1, Math.min(100, parseInt(maxTempFilesRef.current, 10) || 10));
+            const targetScope = cookieScopeRef.current;
             setQrToken('');
             setQrDataUrl('');
             setQrStatus('idle');
 
-            if (cookieScope === 'shared') {
+            if (targetScope === 'shared') {
               try {
                 const sharedRes = await api.panSaveShared('quark', poll.cookie);
                 store.setPanSharedStatus(sharedRes.panShared);
@@ -107,6 +123,8 @@ export function PanSourceManager() {
           }
         } catch {
           // 单次轮询网络抖动忽略，下个周期继续
+        } finally {
+          pollInFlightRef.current = false;
         }
       }, 2000);
     } catch (err) {
@@ -242,12 +260,13 @@ export function PanSourceManager() {
           )}
         </div>
 
-        {/* 生效范围切换 */}
+        {/* 生效范围切换（扫码期间锁定，防止误把个人号写成全站共享） */}
         <div className="inline-flex rounded-lg border border-line p-0.5 bg-surface-subtle text-xs">
           <button
             type="button"
+            disabled={Boolean(qrToken)}
             onClick={() => setCookieScope('personal')}
-            className={`px-3 py-1 rounded-md transition-colors ${
+            className={`px-3 py-1 rounded-md transition-colors disabled:opacity-50 ${
               cookieScope === 'personal' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
             }`}
           >
@@ -255,8 +274,9 @@ export function PanSourceManager() {
           </button>
           <button
             type="button"
+            disabled={Boolean(qrToken)}
             onClick={() => setCookieScope('shared')}
-            className={`px-3 py-1 rounded-md transition-colors ${
+            className={`px-3 py-1 rounded-md transition-colors disabled:opacity-50 ${
               cookieScope === 'shared' ? 'bg-surface text-content font-medium shadow-sm' : 'text-muted hover:text-content'
             }`}
           >
