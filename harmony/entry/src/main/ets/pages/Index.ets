@@ -337,6 +337,7 @@ struct Index {
             .domStorageAccess(true)
             .fileAccess(false)
             .mixedMode(MixedMode.Compatible)
+            .enableWebAVSession(false)
             .javaScriptProxy({
               object: this.bridge,
               name: 'libretvCast',
